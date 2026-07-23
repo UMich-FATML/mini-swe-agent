@@ -42,7 +42,7 @@ export MSWEA_COST_TRACKING="ignore_errors"
 
 SLICE="${TASK_INDEX}:$((TASK_INDEX + 1))"
 INSTANCE_ID="$(
-    pixi run python - "${TASK_INDEX}" <<'PY'
+    pixi run --as-is python - "${TASK_INDEX}" <<'PY'
 import sys
 
 from programbench.utils.instance_filters import filter_instances
@@ -58,7 +58,7 @@ PY
 )"
 
 echo "Generating ${INSTANCE_ID} (ProgramBench slice ${SLICE})"
-pixi run mini-extra programbench \
+pixi run --as-is mini-extra programbench \
     -c src/minisweagent/config/benchmarks/programbench.yaml \
     -c src/minisweagent/config/benchmarks/programbench_glm52.yaml \
     --environment-class singularity \
@@ -72,12 +72,12 @@ if [[ ! -s "${TRAJECTORY}" || ! -s "${SUBMISSION}" ]]; then
     echo "Generation did not produce both ${TRAJECTORY} and ${SUBMISSION}" >&2
     exit 1
 fi
-pixi run python -c \
+pixi run --as-is python -c \
     'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
     "${TRAJECTORY}" "${SUBMISSION}"
 
 echo "Evaluating ${INSTANCE_ID} with Apptainer"
-pixi run programbench eval "${RUN_DIR}" \
+pixi run --as-is programbench eval "${RUN_DIR}" \
     --runtime apptainer \
     --container-executable apptainer \
     --slice "${SLICE}" \
