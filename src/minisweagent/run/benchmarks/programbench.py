@@ -2,7 +2,11 @@
 
 import concurrent.futures
 import copy
+import json
+import os
 import subprocess
+import tarfile
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -44,20 +48,75 @@ class ProgramBenchAgent(ProgressTrackingAgent):
 
 
 def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
-    """Tar+gzip the workspace from the container to a local file."""
+    """Tar+gzip the workspace from a Docker container or Singularity sandbox."""
     container_id = getattr(env, "container_id", None)
     executable = getattr(getattr(env, "config", None), "executable", None)
-    if not container_id or not executable:
-        raise RuntimeError("copy_submission requires a Docker environment with container_id")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    container_tar = "/tmp/_submission.tar.gz"
-    env.execute({"command": f"tar -czf {container_tar} -C {src} ."})
-    subprocess.run(
-        [executable, "cp", f"{container_id}:{container_tar}", str(dest)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    fd, temp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent)
+    os.close(fd)
+    temp_dest = Path(temp_name)
+    try:
+        if container_id and executable:
+            container_tar = "/tmp/_submission.tar.gz"
+            result = env.execute(
+                {"command": f"tar --exclude='./executable' -czf {container_tar} -C {src} ."}
+            )
+            if result["returncode"] != 0:
+                raise RuntimeError(f"Failed to archive submission: {result['output']}")
+            subprocess.run(
+                [executable, "cp", f"{container_id}:{container_tar}", str(temp_dest)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        elif sandbox_dir := getattr(env, "sandbox_dir", None):
+            workspace = Path(sandbox_dir) / src.lstrip("/")
+            subprocess.run(
+                [
+                    "tar",
+                    "--exclude=./executable",
+                    "-czf",
+                    str(temp_dest),
+                    "-C",
+                    str(workspace),
+                    ".",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        else:
+            raise RuntimeError("copy_submission requires a Docker container_id or Singularity sandbox_dir")
+        temp_dest.replace(dest)
+    finally:
+        temp_dest.unlink(missing_ok=True)
+
+
+def image_for_environment(instance: dict, environment_config: dict) -> str:
+    """Return the runtime-specific ProgramBench cleanroom image reference."""
+    image = f"{instance['image_name']}:{_IMAGE_TAG}"
+    if environment_config.get("environment_class") == "singularity" and "://" not in image:
+        image = f"docker://{image}"
+    return image
+
+
+def validate_generation_artifacts(trajectory_path: Path, submission_path: Path) -> None:
+    """Raise when generation failed at the harness or archive-export layer."""
+    if not trajectory_path.is_file() or not submission_path.is_file():
+        raise RuntimeError("Generation did not produce both trajectory and submission files")
+    trajectory = json.loads(trajectory_path.read_text())
+    info = trajectory.get("info", {})
+    errors = {
+        key: info[key]
+        for key in ("traceback", "exception_str", "submission_copy_error")
+        if info.get(key)
+    }
+    if errors:
+        raise RuntimeError(f"Generation harness failed: {errors}")
+    if not info.get("exit_status"):
+        raise RuntimeError("Generation trajectory has no exit_status")
+    with tarfile.open(submission_path, "r:gz") as archive:
+        archive.getmembers()
 
 
 def process_instance(
@@ -75,7 +134,8 @@ def process_instance(
     progress_manager.update_instance_status(iid, "Starting environment")
 
     inst_config = copy.deepcopy(config)
-    inst_config.setdefault("environment", {})["image"] = f"{instance['image_name']}:{_IMAGE_TAG}"
+    environment_config = inst_config.setdefault("environment", {})
+    environment_config["image"] = image_for_environment(instance, environment_config)
 
     agent = None
     exit_status = None

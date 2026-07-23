@@ -1,4 +1,5 @@
 import os
+import platform
 import subprocess
 from unittest.mock import patch
 
@@ -14,6 +15,17 @@ def is_singularity_available():
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
         return False
+
+
+def test_singularity_template_vars_include_platform(tmp_path):
+    with patch.object(SingularityEnvironment, "_build_sandbox", return_value=tmp_path):
+        env = SingularityEnvironment(image="unused")
+    template_vars = env.get_template_vars(custom="value")
+    assert template_vars["system"] == platform.uname().system
+    assert template_vars["release"] == platform.uname().release
+    assert template_vars["version"] == platform.uname().version
+    assert template_vars["machine"] == platform.uname().machine
+    assert template_vars["custom"] == "value"
 
 
 @pytest.mark.skipif(not is_singularity_available(), reason="Singularity not available")

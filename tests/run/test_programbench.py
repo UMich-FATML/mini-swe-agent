@@ -9,6 +9,7 @@ actually ships — they're skipped via ``pytest.importorskip`` when not availabl
 """
 
 import json
+import subprocess
 import tarfile
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +20,12 @@ from pydantic import BaseModel
 from minisweagent import package_dir
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import Submitted
-from minisweagent.run.benchmarks.programbench import copy_submission, main
+from minisweagent.run.benchmarks.programbench import (
+    copy_submission,
+    image_for_environment,
+    main,
+    validate_generation_artifacts,
+)
 
 # Lightweight image used for the real-docker tests. Already cached on machines
 # that run mini-swe-agent's docker test suite (see tests/environments/test_docker.py).
@@ -82,11 +88,79 @@ def test_copy_submission_real_container(tmp_path, docker_env):
     assert contents["./other.txt"].strip() == "world"
 
 
-def test_copy_submission_rejects_non_docker_env(tmp_path):
+def test_copy_submission_from_singularity_sandbox(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    workspace = sandbox / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "file.txt").write_text("hello\n")
+    (workspace / "link").symlink_to("file.txt")
+    (workspace / "executable").write_text("must not be submitted")
+    env = MagicMock(spec=["sandbox_dir"])
+    env.sandbox_dir = sandbox
+
+    dest = tmp_path / "submission.tar.gz"
+    copy_submission(env, dest)
+
+    with tarfile.open(dest, "r:gz") as tf:
+        assert tf.extractfile("./file.txt").read() == b"hello\n"  # type: ignore[union-attr]
+        assert tf.getmember("./link").issym()
+        assert tf.getmember("./link").linkname == "file.txt"
+        assert "./executable" not in tf.getnames()
+
+
+def test_copy_submission_failure_preserves_existing_archive(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "workspace").mkdir(parents=True)
+    env = MagicMock(spec=["sandbox_dir"])
+    env.sandbox_dir = sandbox
+    dest = tmp_path / "submission.tar.gz"
+    dest.write_bytes(b"existing")
+
+    error = subprocess.CalledProcessError(2, ["tar"], stderr="archive failed")
+    with (
+        patch("minisweagent.run.benchmarks.programbench.subprocess.run", side_effect=error),
+        pytest.raises(subprocess.CalledProcessError),
+    ):
+        copy_submission(env, dest)
+
+    assert dest.read_bytes() == b"existing"
+    assert not list(tmp_path.glob(".submission.tar.gz.*.tmp"))
+
+
+def test_copy_submission_rejects_unknown_env(tmp_path):
     """No live container needed for this guardrail check."""
     env = MagicMock(spec=["execute"])
-    with pytest.raises(RuntimeError, match="container_id"):
+    with pytest.raises(RuntimeError, match="container_id or Singularity sandbox_dir"):
         copy_submission(env, tmp_path / "submission.tar.gz")
+
+
+def test_image_for_environment_uses_runtime_specific_reference():
+    instance = {"image_name": "programbench/example"}
+    assert image_for_environment(instance, {"environment_class": "docker"}) == (
+        "programbench/example:task_cleanroom_v6"
+    )
+    assert image_for_environment(instance, {"environment_class": "singularity"}) == (
+        "docker://programbench/example:task_cleanroom_v6"
+    )
+
+
+def test_validate_generation_artifacts(tmp_path):
+    trajectory = tmp_path / "instance.traj.json"
+    submission = tmp_path / "submission.tar.gz"
+    trajectory.write_text(json.dumps({"info": {"exit_status": "Submitted"}}))
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "compile.sh").write_text("#!/bin/sh\n")
+    with tarfile.open(submission, "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+
+    validate_generation_artifacts(trajectory, submission)
+
+    trajectory.write_text(
+        json.dumps({"info": {"exit_status": "UndefinedError", "exception_str": "'system' is undefined"}})
+    )
+    with pytest.raises(RuntimeError, match="Generation harness failed"):
+        validate_generation_artifacts(trajectory, submission)
 
 
 # ---------------------------------------------------------------------------

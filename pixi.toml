@@ -1,0 +1,22 @@
+[workspace]
+name = "mini-swe-agent-programbench"
+version = "0.1.0"
+description = "Editable mini-SWE-agent environment for ProgramBench"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.12.*"
+
+[pypi-dependencies]
+mini-swe-agent = { path = ".", editable = true }
+programbench = { path = "../programbench", editable = true }
+pytest = ">=9,<10"
+pytest-asyncio = ">=1,<2"
+transformers = ">=4.42"
+
+[tasks]
+check = "python -c \"from pathlib import Path; import minisweagent, programbench; assert Path(minisweagent.__file__).resolve().is_relative_to(Path.cwd() / 'src'); assert Path(programbench.__file__).resolve().is_relative_to(Path.cwd().parent / 'programbench' / 'src')\""
+programbench-help = "mini-extra programbench --help"
+programbench-glm52 = "MSWEA_COST_TRACKING=ignore_errors mini-extra programbench -c src/minisweagent/config/benchmarks/programbench.yaml -c src/minisweagent/config/benchmarks/programbench_glm52.yaml"
+programbench-glm52-submit = "mkdir -p logs && sbatch scripts/programbench_glm52.sbatch"

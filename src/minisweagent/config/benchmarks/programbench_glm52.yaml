@@ -1,0 +1,19 @@
+model:
+  model_name: hosted_vllm/zai-org/glm-5.2-fp8
+  model_kwargs:
+    api_base: http://fs-mbz-gpu-404:8000/v1
+    drop_params: true
+environment:
+  environment_class: singularity
+  executable: apptainer
+  exec_args:
+    - "--containall"
+    - "--cleanenv"
+    - "--no-home"
+    - "--no-mount"
+    - "cwd"
+    - "--no-mount"
+    - "bind-paths"
+    - "--net"
+    - "--network"
+    - "none"

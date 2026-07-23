@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=programbench-glm52
+#SBATCH --partition=cpuonly
+#SBATCH --account=k2m
+#SBATCH --qos=k2m
+#SBATCH --array=0-200%4
+#SBATCH --cpus-per-task=10
+#SBATCH --mem=16G
+#SBATCH --time=48:00:00
+#SBATCH --output=logs/programbench-glm52-%A_%a.out
+#SBATCH --error=logs/programbench-glm52-%A_%a.err
+
+set -euo pipefail
+
+if [[ -n "${SLURM_SUBMIT_DIR:-}" ]]; then
+    ADVISOR_ROOT="${SLURM_SUBMIT_DIR}"
+else
+    ADVISOR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+if [[ ! -f "${ADVISOR_ROOT}/pixi.toml" ]]; then
+    echo "Could not locate the advisor checkout at ${ADVISOR_ROOT}" >&2
+    exit 2
+fi
+cd "${ADVISOR_ROOT}"
+
+TASK_INDEX="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID is required}"
+if (( TASK_INDEX < 0 || TASK_INDEX > 200 )); then
+    echo "ProgramBench task index must be between 0 and 200, got ${TASK_INDEX}" >&2
+    exit 2
+fi
+
+RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_results_glm52}"
+JOB_TMP_ROOT="${SLURM_TMPDIR:-/tmp/programbench-${USER}-${SLURM_JOB_ID}}"
+mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
+
+export TMPDIR="${JOB_TMP_ROOT}"
+export APPTAINER_CACHEDIR="${ADVISOR_ROOT}/.apptainer/cache"
+export PROGRAMBENCH_APPTAINER_TMPDIR="${JOB_TMP_ROOT}/evaluation"
+export PROGRAMBENCH_APPTAINER_EXECUTABLE="apptainer"
+export MSWEA_SINGULARITY_EXECUTABLE="apptainer"
+export MSWEA_COST_TRACKING="ignore_errors"
+
+SLICE="${TASK_INDEX}:$((TASK_INDEX + 1))"
+INSTANCE_ID="$(
+    pixi run python - "${TASK_INDEX}" <<'PY'
+import sys
+
+from programbench.utils.instance_filters import filter_instances
+from programbench.utils.load_data import load_all_instances
+
+index = int(sys.argv[1])
+instances = filter_instances(
+    load_all_instances(include_tests=False),
+    slice_spec=f"{index}:{index + 1}",
+)
+print(instances[0]["instance_id"])
+PY
+)"
+
+echo "Generating ${INSTANCE_ID} (ProgramBench slice ${SLICE})"
+pixi run mini-extra programbench \
+    -c src/minisweagent/config/benchmarks/programbench.yaml \
+    -c src/minisweagent/config/benchmarks/programbench_glm52.yaml \
+    --environment-class singularity \
+    --slice "${SLICE}" \
+    --workers 1 \
+    --output "${RUN_DIR}"
+
+SUBMISSION="${RUN_DIR}/${INSTANCE_ID}/submission.tar.gz"
+TRAJECTORY="${RUN_DIR}/${INSTANCE_ID}/${INSTANCE_ID}.traj.json"
+if [[ ! -s "${TRAJECTORY}" || ! -s "${SUBMISSION}" ]]; then
+    echo "Generation did not produce both ${TRAJECTORY} and ${SUBMISSION}" >&2
+    exit 1
+fi
+pixi run python -c \
+    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
+    "${TRAJECTORY}" "${SUBMISSION}"
+
+echo "Evaluating ${INSTANCE_ID} with Apptainer"
+pixi run programbench eval "${RUN_DIR}" \
+    --runtime apptainer \
+    --container-executable apptainer \
+    --slice "${SLICE}" \
+    --workers 1 \
+    --branch-workers 1 \
+    --cpus "${SLURM_CPUS_PER_TASK:-10}"
+
+EVAL_JSON="${RUN_DIR}/${INSTANCE_ID}/${INSTANCE_ID}.eval.json"
+if [[ ! -s "${EVAL_JSON}" ]]; then
+    echo "Evaluation did not produce ${EVAL_JSON}" >&2
+    exit 1
+fi
+
+echo "Completed ${INSTANCE_ID}: ${EVAL_JSON}"
