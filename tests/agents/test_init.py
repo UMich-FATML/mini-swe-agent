@@ -1,8 +1,9 @@
 import pytest
 
-from minisweagent.agents import get_agent, get_agent_class
+from minisweagent.agents import get_agent, get_agent_class, get_required_model_class
 from minisweagent.agents.default import DefaultAgent
 from minisweagent.agents.interactive import InteractiveAgent
+from minisweagent.agents.text import TextAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.models.test_models import DeterministicModel
 
@@ -13,6 +14,7 @@ class TestGetAgentClass:
         [
             ("minisweagent.agents.default.DefaultAgent", DefaultAgent),
             ("minisweagent.agents.interactive.InteractiveAgent", InteractiveAgent),
+            ("minisweagent.agents.text.TextAgent", TextAgent),
         ],
     )
     def test_full_path(self, spec, expected):
@@ -23,6 +25,7 @@ class TestGetAgentClass:
         [
             ("default", DefaultAgent),
             ("interactive", InteractiveAgent),
+            ("text", TextAgent),
         ],
     )
     def test_shorthand(self, spec, expected):
@@ -35,6 +38,10 @@ class TestGetAgentClass:
     def test_invalid_module(self):
         with pytest.raises(ValueError, match="Unknown agent type"):
             get_agent_class("nonexistent.module.Class")
+
+    def test_required_model_class(self):
+        assert get_required_model_class({"agent_class": "text"}) == "litellm_text_completion"
+        assert get_required_model_class({}, default_type="default") == ""
 
 
 class TestGetAgent:

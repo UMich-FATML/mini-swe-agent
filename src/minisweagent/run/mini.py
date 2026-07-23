@@ -11,7 +11,7 @@ import typer
 from rich.console import Console
 
 from minisweagent import global_config_dir
-from minisweagent.agents import get_agent
+from minisweagent.agents import get_agent, get_required_model_class
 from minisweagent.agents.utils.prompt_user import _multiline_prompt
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.environments import get_environment
@@ -96,9 +96,13 @@ def main(
         run_task = _multiline_prompt()
         console.print("[bold green]Got that, thanks![/bold green]")
 
-    model = get_model(config=config.get("model", {}))
+    agent_config = config.get("agent", {})
+    model = get_model(
+        config=config.get("model", {}),
+        required_model_class=get_required_model_class(agent_config, default_type="interactive"),
+    )
     env = get_environment(config.get("environment", {}), default_type="local")
-    agent = get_agent(model, env, config.get("agent", {}), default_type="interactive")
+    agent = get_agent(model, env, agent_config, default_type="interactive")
     agent.run(run_task)
     if (output_path := config.get("agent", {}).get("output_path")):
         console.print(f"Saved trajectory to [bold green]'{output_path}'[/bold green]")

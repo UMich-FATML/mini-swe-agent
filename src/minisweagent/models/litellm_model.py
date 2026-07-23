@@ -96,7 +96,7 @@ class LitellmModel:
                 # so the spec contract ("response MUST be persisted") holds unconditionally.
                 e.messages[0]["extra"]["response"] = repr(response)
             raise
-        message = response.choices[0].message.model_dump()
+        message = self._response_to_message(response)
         message["extra"] = {
             "actions": actions,
             "response": response.model_dump(),
@@ -104,6 +104,9 @@ class LitellmModel:
             "timestamp": time.time(),
         }
         return message
+
+    def _response_to_message(self, response) -> dict:
+        return response.choices[0].message.model_dump()
 
     def _calculate_cost(self, response) -> dict[str, float]:
         try:

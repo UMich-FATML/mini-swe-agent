@@ -42,7 +42,9 @@ class GlobalModelStats:
 GLOBAL_MODEL_STATS = GlobalModelStats()
 
 
-def get_model(input_model_name: str | None = None, config: dict | None = None) -> Model:
+def get_model(
+    input_model_name: str | None = None, config: dict | None = None, *, required_model_class: str = ""
+) -> Model:
     """Get an initialized model object from any kind of user input or settings."""
     resolved_model_name = get_model_name(input_model_name, config)
     if config is None:
@@ -50,7 +52,16 @@ def get_model(input_model_name: str | None = None, config: dict | None = None) -
     config = copy.deepcopy(config)
     config["model_name"] = resolved_model_name
 
-    model_class = get_model_class(resolved_model_name, config.pop("model_class", ""))
+    configured_model_class = config.pop("model_class", "")
+    if required_model_class:
+        model_class = get_model_class(resolved_model_name, required_model_class)
+        if configured_model_class and get_model_class(resolved_model_name, configured_model_class) is not model_class:
+            raise ValueError(
+                f"Configured model class {configured_model_class!r} is incompatible with required model class "
+                f"{required_model_class!r}"
+            )
+    else:
+        model_class = get_model_class(resolved_model_name, configured_model_class)
 
     if (
         any(s in resolved_model_name.lower() for s in ["anthropic", "sonnet", "opus", "claude"])
@@ -77,6 +88,7 @@ def get_model_name(input_model_name: str | None = None, config: dict | None = No
 
 _MODEL_CLASS_MAPPING = {
     "litellm": "minisweagent.models.litellm_model.LitellmModel",
+    "litellm_text_completion": "minisweagent.models.litellm_text_completion_model.LitellmTextCompletionModel",
     "litellm_textbased": "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel",
     "litellm_response": "minisweagent.models.litellm_response_model.LitellmResponseModel",
     "openrouter": "minisweagent.models.openrouter_model.OpenRouterModel",

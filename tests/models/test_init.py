@@ -76,6 +76,11 @@ class TestGetModelClass:
 
         assert get_model_class("any-model", "litellm_response") == LitellmResponseModel
 
+    def test_litellm_text_completion_model_selection(self):
+        from minisweagent.models.litellm_text_completion_model import LitellmTextCompletionModel
+
+        assert get_model_class("any-model", "litellm_text_completion") == LitellmTextCompletionModel
+
 
 class TestGetModel:
     def test_config_deep_copy(self):
@@ -137,6 +142,30 @@ class TestGetModel:
         assert model.config.outputs == outputs
         assert model.config.cost_per_call == 2.0
         assert model.config.model_name == "test-model"
+
+    def test_required_model_class_is_selected_and_validated(self):
+        from minisweagent.models.litellm_text_completion_model import LitellmTextCompletionModel
+
+        model = get_model(
+            "test-model",
+            {"cost_tracking": "ignore_errors"},
+            required_model_class="litellm_text_completion",
+        )
+        assert isinstance(model, LitellmTextCompletionModel)
+        assert isinstance(
+            get_model(
+                "test-model",
+                {"model_class": "litellm_text_completion", "cost_tracking": "ignore_errors"},
+                required_model_class="litellm_text_completion",
+            ),
+            LitellmTextCompletionModel,
+        )
+        with pytest.raises(ValueError, match="incompatible"):
+            get_model(
+                "test-model",
+                {"model_class": "litellm"},
+                required_model_class="litellm_text_completion",
+            )
 
 
 class TestGlobalModelStats:

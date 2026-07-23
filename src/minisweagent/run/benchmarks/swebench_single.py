@@ -6,7 +6,7 @@ import typer
 from datasets import load_dataset
 
 from minisweagent import global_config_dir
-from minisweagent.agents import get_agent
+from minisweagent.agents import get_agent, get_required_model_class
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.models import get_model
 from minisweagent.run.benchmarks.swebench import (
@@ -87,10 +87,14 @@ def main(
     config = recursive_merge(*configs)
 
     env = get_sb_environment(config, instance)
+    agent_config = config.get("agent", {})
     agent = get_agent(
-        get_model(config=config.get("model", {})),
+        get_model(
+            config=config.get("model", {}),
+            required_model_class=get_required_model_class(agent_config, default_type="interactive"),
+        ),
         env,
-        config.get("agent", {}),
+        agent_config,
         default_type="interactive",
     )
     agent.run(instance["problem_statement"])
