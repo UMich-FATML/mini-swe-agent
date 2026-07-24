@@ -16,12 +16,12 @@ class TextAgent(DefaultAgent):
         super().__init__(model, env, config_class=config_class, **kwargs)
         self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name)
 
-    def _query_model(self) -> dict:
+    def _query_model(self, add_generation_prompt: bool = True) -> dict:
         return self.model.query(
             self.tokenizer.apply_chat_template(
                 self.messages,
                 chat_template=self.config.prompt_template,
                 tokenize=False,
-                add_generation_prompt=False,
+                add_generation_prompt=add_generation_prompt,
             )
         )

@@ -39,7 +39,7 @@ def test_text_agent_config_requires_tokenizer_and_template(config, missing_field
         TextAgentConfig(system_template="system", instance_template="instance", **config)
 
 
-def test_text_agent_renders_full_messages_without_generation_prompt(tmp_path):
+def test_text_agent_renders_full_messages_with_optional_generation_prompt(tmp_path):
     save_tokenizer(tmp_path)
     model = PromptModel()
     agent = TextAgent(
@@ -60,8 +60,10 @@ def test_text_agent_renders_full_messages_without_generation_prompt(tmp_path):
         {"role": "user", "content": "task", "extra": {"marker": "kept"}},
     ]
 
-    assert agent.query()["content"] == "done"
+    assert agent._query_model(add_generation_prompt=False)["content"] == "done"
     assert model.prompt == "system:instructions:\nuser:task:kept\n"
+    assert agent.query()["content"] == "done"
+    assert model.prompt == "system:instructions:\nuser:task:kept\nassistant:"
     assert agent.messages[-1]["role"] == "assistant"
     assert agent.cost == 0.25
     assert agent.n_calls == 1
