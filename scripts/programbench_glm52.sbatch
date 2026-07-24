@@ -34,6 +34,7 @@ JOB_TMP_ROOT="${SLURM_TMPDIR:-/tmp/programbench-${USER}-${SLURM_JOB_ID}}"
 mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
 
 export TMPDIR="${JOB_TMP_ROOT}"
+export HF_HOME="${HF_HOME:-/mnt/weka/home/yuekai.sun/shrd/huggingface}"
 export APPTAINER_CACHEDIR="${ADVISOR_ROOT}/.apptainer/cache"
 export PROGRAMBENCH_APPTAINER_TMPDIR="${JOB_TMP_ROOT}/evaluation"
 export PROGRAMBENCH_APPTAINER_EXECUTABLE="apptainer"

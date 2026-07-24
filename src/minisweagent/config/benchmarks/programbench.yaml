@@ -113,6 +113,17 @@ agent:
     3. You see the result(s)
     4. You write your next command(s)
 
+    {% if text_actions %}
+    Each response must include:
+
+    1. **Reasoning text** where you explain your analysis and plan
+    2. Exactly one command in a fenced block tagged `mswea_bash_command`
+
+    **CRITICAL REQUIREMENTS:**
+
+    - Your response SHOULD include reasoning text explaining what you're doing
+    - Your response MUST include EXACTLY ONE `mswea_bash_command` fenced block
+    {% else %}
     Each response should include:
 
     1. **Reasoning text** where you explain your analysis and plan
@@ -122,6 +133,7 @@ agent:
 
     - Your response SHOULD include reasoning text explaining what you're doing
     - Your response MUST include AT LEAST ONE bash tool call
+    {% endif %}
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
     - Submit your changes and finish your work by issuing the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
@@ -131,7 +143,13 @@ agent:
     <example_response>
     I need to understand the structure of the repository first. Let me check what files are in the current directory to get a better understanding of the codebase.
 
+    {% if text_actions %}
+    ```mswea_bash_command
+    ls -la
+    ```
+    {% else %}
     [Makes bash tool call with {"command": "ls -la"} as arguments]
+    {% endif %}
     </example_response>
 
     <system_information>
@@ -144,7 +162,7 @@ agent:
 
     ### Create a new file:
 
-    ```bash
+    ```{{ action_fence }}
     cat <<'EOF' > newfile.py
     import numpy as np
     hello = "world"
@@ -154,7 +172,7 @@ agent:
 
     ### Edit files with sed:
 
-    ```bash
+    ```{{ action_fence }}
     # Replace all occurrences
     sed -i 's/old_string/new_string/g' filename.py
 
@@ -170,14 +188,14 @@ agent:
 
     ### View file content:
 
-    ```bash
+    ```{{ action_fence }}
     # View specific lines with numbers
     nl -ba filename.py | sed -n '10,20p'
     ```
 
     ### Any other command you want to run
 
-    ```bash
+    ```{{ action_fence }}
     anything
     ```
   step_limit: 1000

@@ -15,13 +15,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
+from jinja2 import StrictUndefined, Template
 from pydantic import BaseModel
 
 from minisweagent import package_dir
+from minisweagent.agents import get_required_model_class
+from minisweagent.agents.default import DefaultAgent
+from minisweagent.agents.text import TextAgent
+from minisweagent.config import get_config_from_spec
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import Submitted
 from minisweagent.run.benchmarks.programbench import (
+    ProgramBenchAgent,
     copy_submission,
+    get_programbench_agent_class,
     image_for_environment,
     main,
     validate_generation_artifacts,
@@ -176,6 +183,40 @@ def test_default_config_disables_network():
     assert run_args[run_args.index("--network") + 1] == "none"
 
 
+def test_programbench_agent_class_preserves_runner_behavior():
+    assert get_programbench_agent_class(DefaultAgent) is ProgramBenchAgent
+    assert issubclass(get_programbench_agent_class(TextAgent), ProgramBenchAgent)
+    assert issubclass(get_programbench_agent_class(TextAgent), TextAgent)
+    assert get_programbench_agent_class(TextAgent)._query_model is TextAgent._query_model
+    assert get_programbench_agent_class(TextAgent) is get_programbench_agent_class(TextAgent)
+
+
+def test_programbench_glm52_config_uses_text_agent_prompt():
+    base = get_config_from_spec(package_dir / "config" / "benchmarks" / "programbench.yaml")
+    glm = get_config_from_spec(package_dir / "config" / "benchmarks" / "programbench_glm52.yaml")
+    prompt = Template(base["agent"]["instance_template"], undefined=StrictUndefined).render(
+        system="Linux",
+        release="release",
+        version="version",
+        machine="x86_64",
+        text_actions=True,
+        action_fence="mswea_bash_command",
+    )
+
+    assert glm["agent"]["agent_class"] == "text"
+    assert get_required_model_class(glm["agent"]) == "litellm_text_completion"
+    assert glm["model"]["model_class"] == "litellm_text_completion"
+    assert glm["model"]["model_kwargs"] == {
+        "api_base": "http://fs-mbz-gpu-404:8000/v1",
+        "drop_params": True,
+        "max_tokens": 131072,
+        "temperature": 1.0,
+        "top_p": 0.95,
+    }
+    assert "```mswea_bash_command\nls -la\n```" in prompt
+    assert "[Makes bash tool call" not in prompt
+
+
 @pytest.mark.slow
 def test_container_with_network_none_has_no_internet(container_executable):
     """A container started with ``--network none`` (our default) cannot reach the internet."""
@@ -274,6 +315,7 @@ def test_programbench_end_to_end_real_docker(real_programbench_first_instance, t
             workers=1,
             model=None,
             model_class=None,
+            agent_class=None,
             redo_existing=False,
             config_spec=[
                 str(package_dir / "config" / "benchmarks" / "programbench.yaml"),
@@ -316,6 +358,7 @@ def test_programbench_skip_existing_real_docker(real_programbench_first_instance
             workers=1,
             model=None,
             model_class=None,
+            agent_class=None,
             redo_existing=False,
             config_spec=[str(package_dir / "config" / "benchmarks" / "programbench.yaml")],
             environment_class=None,

@@ -9,11 +9,14 @@ import tarfile
 import tempfile
 import time
 import traceback
+from functools import cache
 from pathlib import Path
 
 import typer
 from rich.live import Live
 
+from minisweagent.agents import get_agent_class, get_required_model_class
+from minisweagent.agents.default import DefaultAgent
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.environments import get_environment
 from minisweagent.models import get_model
@@ -47,6 +50,13 @@ class ProgramBenchAgent(ProgressTrackingAgent):
         return data
 
 
+@cache
+def get_programbench_agent_class(agent_class: type) -> type:
+    if agent_class is DefaultAgent:
+        return ProgramBenchAgent
+    return type(f"ProgramBench{agent_class.__name__}", (ProgramBenchAgent, agent_class), {"__module__": __name__})
+
+
 def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
     """Tar+gzip the workspace from a Docker container or Singularity sandbox."""
     container_id = getattr(env, "container_id", None)
@@ -58,9 +68,7 @@ def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
     try:
         if container_id and executable:
             container_tar = "/tmp/_submission.tar.gz"
-            result = env.execute(
-                {"command": f"tar --exclude='./executable' -czf {container_tar} -C {src} ."}
-            )
+            result = env.execute({"command": f"tar --exclude='./executable' -czf {container_tar} -C {src} ."})
             if result["returncode"] != 0:
                 raise RuntimeError(f"Failed to archive submission: {result['output']}")
             subprocess.run(
@@ -106,11 +114,7 @@ def validate_generation_artifacts(trajectory_path: Path, submission_path: Path) 
         raise RuntimeError("Generation did not produce both trajectory and submission files")
     trajectory = json.loads(trajectory_path.read_text())
     info = trajectory.get("info", {})
-    errors = {
-        key: info[key]
-        for key in ("traceback", "exception_str", "submission_copy_error")
-        if info.get(key)
-    }
+    errors = {key: info[key] for key in ("traceback", "exception_str", "submission_copy_error") if info.get(key)}
     if errors:
         raise RuntimeError(f"Generation harness failed: {errors}")
     if not info.get("exit_status"):
@@ -142,22 +146,28 @@ def process_instance(
     extra_info: dict = {}
 
     try:
-        model = get_model(config=inst_config.get("model", {}))
+        agent_config = dict(inst_config.get("agent", {}))
+        required_model_class = get_required_model_class(agent_config, default_type="default")
+        model = get_model(config=inst_config.get("model", {}), required_model_class=required_model_class)
         env = get_environment(inst_config.get("environment", {}), default_type="docker")
         env.execute(
             {"command": 'git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me"'}
         )
 
-        agent_config = dict(inst_config.get("agent", {}))
+        agent_class = get_agent_class(agent_config.pop("agent_class", "default"))
         agent_config["output_path"] = str(instance_dir / f"{iid}.traj.json")
-        agent = ProgramBenchAgent(
+        agent = get_programbench_agent_class(agent_class)(
             model,
             env,
             progress_manager=progress_manager,
             instance_id=iid,
             **agent_config,
         )
-        agent.extra_template_vars = {"instance": instance}
+        agent.extra_template_vars = {
+            "instance": instance,
+            "text_actions": required_model_class == "litellm_text_completion",
+            "action_fence": "mswea_bash_command" if required_model_class == "litellm_text_completion" else "bash",
+        }
         info = agent.run()
         exit_status = info.get("exit_status")
     except Exception as e:
@@ -187,6 +197,7 @@ def main(
     workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing", rich_help_panel="Basic"),
     model: str | None = typer.Option(None, "-m", "--model", help="Model to use", rich_help_panel="Basic"),
     model_class: str | None = typer.Option(None, "--model-class", help="Model class to use", rich_help_panel="Advanced"),
+    agent_class: str | None = typer.Option(None, "--agent-class", help="Agent class to use", rich_help_panel="Advanced"),
     redo_existing: bool = typer.Option(False, "--redo-existing", help="Redo existing instances", rich_help_panel="Data selection"),
     config_spec: list[str] = typer.Option([str(DEFAULT_CONFIG_FILE)], "-c", "--config", help="Config files (merged left to right)", rich_help_panel="Basic"),
     environment_class: str | None = typer.Option(None, "--environment-class", help="Environment type (e.g., docker, singularity)", rich_help_panel="Advanced"),
@@ -213,6 +224,7 @@ def main(
 
     configs = [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
+        "agent": {"agent_class": agent_class or UNSET},
         "environment": {"environment_class": environment_class or UNSET},
         "model": {"model_name": model or UNSET, "model_class": model_class or UNSET},
     })
