@@ -2,9 +2,20 @@ import os
 from unittest.mock import patch
 
 import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 
 from minisweagent.models import GlobalModelStats, get_model, get_model_class, get_model_name
 from minisweagent.models.test_models import DeterministicModel, make_output
+
+
+def save_tokenizer(path):
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<unk>": 0}, unk_token="<unk>")),
+        unk_token="<unk>",
+        chat_template="{{ messages }}",
+    ).save_pretrained(path)
 
 
 class TestGetModelName:
@@ -143,18 +154,20 @@ class TestGetModel:
         assert model.config.cost_per_call == 2.0
         assert model.config.model_name == "test-model"
 
-    def test_required_model_class_is_selected_and_validated(self):
+    def test_required_model_class_is_selected_and_validated(self, tmp_path):
         from minisweagent.models.litellm_text_completion_model import LitellmTextCompletionModel
 
+        save_tokenizer(tmp_path)
+        model_name = f"hosted_vllm/{tmp_path}"
         model = get_model(
-            "test-model",
+            model_name,
             {"cost_tracking": "ignore_errors"},
             required_model_class="litellm_text_completion",
         )
         assert isinstance(model, LitellmTextCompletionModel)
         assert isinstance(
             get_model(
-                "test-model",
+                model_name,
                 {"model_class": "litellm_text_completion", "cost_tracking": "ignore_errors"},
                 required_model_class="litellm_text_completion",
             ),
@@ -162,7 +175,7 @@ class TestGetModel:
         )
         with pytest.raises(ValueError, match="incompatible"):
             get_model(
-                "test-model",
+                model_name,
                 {"model_class": "litellm"},
                 required_model_class="litellm_text_completion",
             )

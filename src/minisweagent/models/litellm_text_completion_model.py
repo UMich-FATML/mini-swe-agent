@@ -1,10 +1,15 @@
 import litellm
+from transformers import AutoTokenizer
 
 from minisweagent.models.litellm_textbased_model import LitellmTextbasedModel
 from minisweagent.models.utils.actions_text import parse_regex_actions
 
 
 class LitellmTextCompletionModel(LitellmTextbasedModel):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.tokenizer = AutoTokenizer.from_pretrained(litellm.get_llm_provider(self.config.model_name)[0])
+
     def _query(self, prompt: str, **kwargs):
         try:
             return litellm.text_completion(
@@ -19,8 +24,15 @@ class LitellmTextCompletionModel(LitellmTextbasedModel):
     def _prepare_messages_for_api(self, prompt: str) -> str:
         return prompt
 
-    def query(self, prompt: str, **kwargs) -> dict:
-        return super().query(prompt, **kwargs)
+    def query(self, messages: list[dict], *, add_generation_prompt: bool = True, **kwargs) -> dict:
+        return super().query(
+            self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=add_generation_prompt,
+            ),
+            **kwargs,
+        )
 
     def _parse_actions(self, response: dict) -> list[dict]:
         return parse_regex_actions(
