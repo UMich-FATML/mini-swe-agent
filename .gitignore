@@ -6,6 +6,7 @@ preds.json
 *.traj.json
 .env
 .pixi/
+programbench_results/
 programbench_results_*/
 .programbench-advisor-cache/
 .apptainer/

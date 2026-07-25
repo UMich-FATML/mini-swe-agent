@@ -15,7 +15,7 @@ from pathlib import Path
 import typer
 from rich.live import Live
 
-from minisweagent.agents import get_agent_class, get_required_model_class
+from minisweagent.agents import get_agent_class
 from minisweagent.agents.default import DefaultAgent
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.environments import get_environment
@@ -147,8 +147,7 @@ def process_instance(
 
     try:
         agent_config = dict(inst_config.get("agent", {}))
-        required_model_class = get_required_model_class(agent_config, default_type="default")
-        model = get_model(config=inst_config.get("model", {}), required_model_class=required_model_class)
+        model = get_model(config=inst_config.get("model", {}))
         env = get_environment(inst_config.get("environment", {}), default_type="docker")
         env.execute(
             {"command": 'git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me"'}
@@ -163,11 +162,7 @@ def process_instance(
             instance_id=iid,
             **agent_config,
         )
-        agent.extra_template_vars = {
-            "instance": instance,
-            "text_actions": required_model_class == "litellm_text_completion",
-            "action_fence": "mswea_bash_command" if required_model_class == "litellm_text_completion" else "bash",
-        }
+        agent.extra_template_vars = {"instance": instance}
         info = agent.run()
         exit_status = info.get("exit_status")
     except Exception as e:

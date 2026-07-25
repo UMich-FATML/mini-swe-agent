@@ -43,7 +43,7 @@ class TestGetAgentClass:
             get_agent_class("nonexistent.module.Class")
 
     def test_required_model_class(self):
-        assert get_required_model_class({"agent_class": "default_text_completions"}) == "litellm_text_completion"
+        assert get_required_model_class({"agent_class": "default_text_completions"}) == ""
         assert get_required_model_class({}, default_type="default") == ""
 
 

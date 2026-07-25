@@ -19,7 +19,6 @@ from jinja2 import StrictUndefined, Template
 from pydantic import BaseModel
 
 from minisweagent import package_dir
-from minisweagent.agents import get_required_model_class
 from minisweagent.agents.default import DefaultAgent
 from minisweagent.agents.default_text_completions import DefaultTextCompletionsAgent
 from minisweagent.config import get_config_from_spec
@@ -196,7 +195,7 @@ def test_programbench_agent_class_preserves_runner_behavior():
     )
 
 
-def test_programbench_glm52_config_derives_chat_template_from_model():
+def test_programbench_glm52_config_uses_default_agent_prompt():
     base = get_config_from_spec(package_dir / "config" / "benchmarks" / "programbench.yaml")
     glm = get_config_from_spec(package_dir / "config" / "benchmarks" / "programbench_glm52.yaml")
     prompt = Template(base["agent"]["instance_template"], undefined=StrictUndefined).render(
@@ -204,14 +203,13 @@ def test_programbench_glm52_config_derives_chat_template_from_model():
         release="release",
         version="version",
         machine="x86_64",
-        text_actions=True,
-        action_fence="mswea_bash_command",
     )
 
     assert glm["agent"]["agent_class"] == "default_text_completions"
-    assert get_required_model_class(glm["agent"]) == "litellm_text_completion"
     assert glm["model"]["model_class"] == "litellm_text_completion"
+    assert glm["model"]["cost_tracking"] == "ignore_errors"
     assert not {"tokenizer_name", "prompt_template", "chat_template"} & glm["model"].keys()
+    assert "format_error_template" not in glm["model"]
     assert glm["model"]["model_kwargs"] == {
         "api_base": "http://fs-mbz-gpu-404:8000/v1",
         "drop_params": True,
@@ -219,8 +217,9 @@ def test_programbench_glm52_config_derives_chat_template_from_model():
         "temperature": 1.0,
         "top_p": 0.95,
     }
-    assert "```mswea_bash_command\nls -la\n```" in prompt
-    assert "[Makes bash tool call" not in prompt
+    assert '[Makes bash tool call with {"command": "ls -la"} as arguments]' in prompt
+    assert "```bash\nanything\n```" in prompt
+    assert "mswea_bash_command" not in prompt
 
 
 @pytest.mark.slow

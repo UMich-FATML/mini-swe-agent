@@ -3,22 +3,7 @@ agent:
 model:
   model_name: hosted_vllm/zai-org/glm-5.2-fp8
   model_class: litellm_text_completion
-  format_error_template: |
-    {% if finish_reason is defined and finish_reason == "length" -%}
-    Your previous response reached the output token limit before producing a complete command. Respond more concisely and finish with exactly one command in this format:
-
-    ```mswea_bash_command
-    command
-    ```
-    {%- else -%}
-    Command format error:
-
-    <error>
-    {{ error }}
-    </error>
-
-    Respond with reasoning followed by exactly one command in a fenced block tagged `mswea_bash_command`.
-    {%- endif %}
+  cost_tracking: ignore_errors
   model_kwargs:
     api_base: http://fs-mbz-gpu-404:8000/v1
     drop_params: true
