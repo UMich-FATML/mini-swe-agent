@@ -2,7 +2,6 @@ import pytest
 
 from minisweagent.agents import get_agent, get_agent_class, get_required_model_class
 from minisweagent.agents.default import DefaultAgent
-from minisweagent.agents.default_text_completions import DefaultTextCompletionsAgent
 from minisweagent.agents.interactive import InteractiveAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.models.test_models import DeterministicModel
@@ -13,10 +12,6 @@ class TestGetAgentClass:
         ("spec", "expected"),
         [
             ("minisweagent.agents.default.DefaultAgent", DefaultAgent),
-            (
-                "minisweagent.agents.default_text_completions.DefaultTextCompletionsAgent",
-                DefaultTextCompletionsAgent,
-            ),
             ("minisweagent.agents.interactive.InteractiveAgent", InteractiveAgent),
         ],
     )
@@ -27,7 +22,6 @@ class TestGetAgentClass:
         ("spec", "expected"),
         [
             ("default", DefaultAgent),
-            ("default_text_completions", DefaultTextCompletionsAgent),
             ("interactive", InteractiveAgent),
         ],
     )
@@ -35,15 +29,19 @@ class TestGetAgentClass:
         assert get_agent_class(spec) is expected
 
     def test_invalid_spec(self):
-        with pytest.raises(ValueError, match="Unknown agent type"):
-            get_agent_class("invalid_agent")
+        for spec in [
+            "invalid_agent",
+            "default_text_completions",
+            "minisweagent.agents.default_text_completions.DefaultTextCompletionsAgent",
+        ]:
+            with pytest.raises(ValueError, match="Unknown agent type"):
+                get_agent_class(spec)
 
     def test_invalid_module(self):
         with pytest.raises(ValueError, match="Unknown agent type"):
             get_agent_class("nonexistent.module.Class")
 
     def test_required_model_class(self):
-        assert get_required_model_class({"agent_class": "default_text_completions"}) == ""
         assert get_required_model_class({}, default_type="default") == ""
 
 

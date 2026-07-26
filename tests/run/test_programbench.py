@@ -19,8 +19,8 @@ from jinja2 import StrictUndefined, Template
 from pydantic import BaseModel
 
 from minisweagent import package_dir
+from minisweagent.agents import get_agent_class
 from minisweagent.agents.default import DefaultAgent
-from minisweagent.agents.default_text_completions import DefaultTextCompletionsAgent
 from minisweagent.config import get_config_from_spec
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import Submitted
@@ -184,15 +184,7 @@ def test_default_config_disables_network():
 
 def test_programbench_agent_class_preserves_runner_behavior():
     assert get_programbench_agent_class(DefaultAgent) is ProgramBenchAgent
-    assert issubclass(get_programbench_agent_class(DefaultTextCompletionsAgent), ProgramBenchAgent)
-    assert issubclass(get_programbench_agent_class(DefaultTextCompletionsAgent), DefaultTextCompletionsAgent)
-    assert (
-        get_programbench_agent_class(DefaultTextCompletionsAgent)._query_model
-        is DefaultTextCompletionsAgent._query_model
-    )
-    assert get_programbench_agent_class(DefaultTextCompletionsAgent) is get_programbench_agent_class(
-        DefaultTextCompletionsAgent
-    )
+    assert issubclass(ProgramBenchAgent, DefaultAgent)
 
 
 def test_programbench_glm52_config_uses_default_agent_prompt():
@@ -205,7 +197,8 @@ def test_programbench_glm52_config_uses_default_agent_prompt():
         machine="x86_64",
     )
 
-    assert glm["agent"]["agent_class"] == "default_text_completions"
+    assert glm["agent"]["agent_class"] == "default"
+    assert get_agent_class(glm["agent"]["agent_class"]) is DefaultAgent
     assert glm["model"]["model_class"] == "litellm_text_completion"
     assert glm["model"]["cost_tracking"] == "ignore_errors"
     assert not {"tokenizer_name", "prompt_template", "chat_template"} & glm["model"].keys()

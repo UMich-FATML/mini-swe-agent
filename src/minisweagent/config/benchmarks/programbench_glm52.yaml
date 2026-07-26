@@ -1,5 +1,5 @@
 agent:
-  agent_class: default_text_completions
+  agent_class: default
 model:
   model_name: hosted_vllm/zai-org/glm-5.2-fp8
   model_class: litellm_text_completion

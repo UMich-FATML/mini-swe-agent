@@ -29,7 +29,7 @@ agent.run(task)
 
 ## Resume an incomplete trajectory
 
-`DefaultAgent` and `DefaultTextCompletionsAgent` can continue an incomplete `mini-swe-agent-1.1` trajectory:
+`DefaultAgent` can continue an incomplete `mini-swe-agent-1.1` trajectory:
 
 ```python
 from pathlib import Path

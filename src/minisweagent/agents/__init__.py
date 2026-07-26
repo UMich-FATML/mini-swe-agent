@@ -8,7 +8,6 @@ from minisweagent import Agent, Environment, Model
 _AGENT_MAPPING = {
     "default": "minisweagent.agents.default.DefaultAgent",
     "interactive": "minisweagent.agents.interactive.InteractiveAgent",
-    "default_text_completions": "minisweagent.agents.default_text_completions.DefaultTextCompletionsAgent",
 }
 
 

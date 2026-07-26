@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from minisweagent.agents.default import DefaultAgent
-from minisweagent.agents.default_text_completions import DefaultTextCompletionsAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import (
@@ -19,21 +18,6 @@ from minisweagent.models.test_models import (
 _SUBMIT_COMMAND = "printf 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\\nresumed\\n'"
 
 
-class PromptModel:
-    def __init__(self):
-        self.messages = []
-        self.kwargs = {}
-
-    def query(self, messages: list[dict], **kwargs) -> dict:
-        self.messages = list(messages)
-        self.kwargs = kwargs
-        return {
-            "role": "assistant",
-            "content": "done",
-            "extra": {"actions": [], "cost": 0.25},
-        }
-
-
 class FormatErrorModel(DeterministicModel):
     def query(self, messages: list[dict], **kwargs) -> dict:
         raise FormatError(
@@ -45,8 +29,8 @@ class FormatErrorModel(DeterministicModel):
         )
 
 
-def make_agent(agent_class: type[DefaultAgent], model, **kwargs) -> DefaultAgent:
-    return agent_class(
+def make_agent(model, **kwargs) -> DefaultAgent:
+    return DefaultAgent(
         model,
         LocalEnvironment(),
         system_template="system",
@@ -54,11 +38,6 @@ def make_agent(agent_class: type[DefaultAgent], model, **kwargs) -> DefaultAgent
         cost_limit=10,
         **kwargs,
     )
-
-
-@pytest.fixture(params=[DefaultAgent, DefaultTextCompletionsAgent])
-def resume_agent_class(request) -> type[DefaultAgent]:
-    return request.param
 
 
 def write_trajectory(path: Path, *, messages: list[dict] | None = None, cost=1.0, n_calls=1) -> dict:
@@ -73,37 +52,6 @@ def write_trajectory(path: Path, *, messages: list[dict] | None = None, cost=1.0
     }
     path.write_text(json.dumps(trajectory))
     return trajectory
-
-
-def test_default_text_completions_agent_accepts_any_model_and_uses_default_query():
-    assert isinstance(
-        DefaultTextCompletionsAgent(
-            DeterministicModel(outputs=[]),
-            LocalEnvironment(),
-            system_template="system",
-            instance_template="instance",
-        ).model,
-        DeterministicModel,
-    )
-
-    model = PromptModel()
-    agent = DefaultTextCompletionsAgent(
-        model,
-        LocalEnvironment(),
-        system_template="system",
-        instance_template="instance",
-    )
-    agent.messages = [
-        {"role": "system", "content": "instructions"},
-        {"role": "user", "content": "task", "extra": {"marker": "kept"}},
-    ]
-
-    assert agent.query()["content"] == "done"
-    assert model.messages == agent.messages[:-1]
-    assert model.kwargs == {}
-    assert agent.messages[-1]["role"] == "assistant"
-    assert agent.cost == 0.25
-    assert agent.n_calls == 1
 
 
 @pytest.mark.parametrize(
@@ -149,12 +97,10 @@ def test_default_text_completions_agent_accepts_any_model_and_uses_default_query
         ),
     ],
 )
-def test_resume_continues_incomplete_trajectory(
-    tmp_path, resume_agent_class, model_class, initial_output, resumed_output
-):
+def test_resume_continues_incomplete_trajectory(tmp_path, model_class, initial_output, resumed_output):
     source_path = tmp_path / "source.traj.json"
     output_path = tmp_path / "resumed.traj.json"
-    source_agent = make_agent(resume_agent_class, model_class(outputs=[initial_output]))
+    source_agent = make_agent(model_class(outputs=[initial_output]))
     source_agent.add_messages(
         source_agent.model.format_message(role="system", content="system"),
         source_agent.model.format_message(role="user", content="task"),
@@ -165,7 +111,6 @@ def test_resume_continues_incomplete_trajectory(
     source_messages = json.loads(source_text)["messages"]
 
     agent = make_agent(
-        resume_agent_class,
         model_class(outputs=[resumed_output]),
         output_path=output_path,
         wall_time_limit_seconds=1,
@@ -183,11 +128,11 @@ def test_resume_continues_incomplete_trajectory(
     assert source_path.read_text() == source_text
 
 
-def test_resume_restores_current_limits(tmp_path, resume_agent_class):
+def test_resume_restores_current_limits(tmp_path):
     trajectory_path = tmp_path / "incomplete.traj.json"
     write_trajectory(trajectory_path, cost=0.5, n_calls=2)
     model = DeterministicModel(outputs=[])
-    agent = make_agent(resume_agent_class, model, step_limit=2)
+    agent = make_agent(model, step_limit=2)
 
     assert agent.resume(trajectory_path)["exit_status"] == "LimitsExceeded"
     assert model.current_index == -1
@@ -195,7 +140,7 @@ def test_resume_restores_current_limits(tmp_path, resume_agent_class):
     assert agent.cost == 0.5
 
 
-def test_resume_restores_trailing_format_errors(tmp_path, resume_agent_class):
+def test_resume_restores_trailing_format_errors(tmp_path):
     trajectory_path = tmp_path / "incomplete.traj.json"
     write_trajectory(
         trajectory_path,
@@ -210,7 +155,7 @@ def test_resume_restores_trailing_format_errors(tmp_path, resume_agent_class):
         ],
         cost=0.25,
     )
-    agent = make_agent(resume_agent_class, FormatErrorModel(outputs=[]), max_consecutive_format_errors=2)
+    agent = make_agent(FormatErrorModel(outputs=[]), max_consecutive_format_errors=2)
 
     assert agent.resume(trajectory_path)["exit_status"] == "RepeatedFormatError"
     assert agent.n_consecutive_format_errors == 2
@@ -233,7 +178,7 @@ def test_resume_restores_trailing_format_errors(tmp_path, resume_agent_class):
         ("run.traj.json", "api_calls", "valid cost"),
     ],
 )
-def test_resume_rejects_invalid_or_finished_trajectories(tmp_path, resume_agent_class, filename, case, error):
+def test_resume_rejects_invalid_or_finished_trajectories(tmp_path, filename, case, error):
     trajectory_path = tmp_path / filename
     trajectory = write_trajectory(trajectory_path)
     match case:
@@ -264,7 +209,7 @@ def test_resume_rejects_invalid_or_finished_trajectories(tmp_path, resume_agent_
             trajectory["info"]["model_stats"]["api_calls"] = 1.5
     trajectory_path.write_text(json.dumps(trajectory))
     model = DeterministicModel(outputs=[])
-    agent = make_agent(resume_agent_class, model)
+    agent = make_agent(model)
 
     with pytest.raises(ValueError, match=error):
         agent.resume(trajectory_path)
