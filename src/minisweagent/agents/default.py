@@ -4,6 +4,7 @@ or https://minimal-agent.com for a tutorial on the basic building principles.
 
 import json
 import logging
+import math
 import time
 import traceback
 from pathlib import Path
@@ -93,6 +94,50 @@ class DefaultAgent:
             self.model.format_message(role="system", content=self._render_template(self.config.system_template)),
             self.model.format_message(role="user", content=self._render_template(self.config.instance_template)),
         )
+        return self._run_loop()
+
+    def resume(self, trajectory_path: Path) -> dict:
+        """Continue an incomplete trajectory without adding new prompt messages."""
+        if not trajectory_path.name.endswith(".traj.json"):
+            raise ValueError("Resume trajectory must have a .traj.json suffix")
+        trajectory = json.loads(trajectory_path.read_text())
+        if not isinstance(trajectory, dict) or trajectory.get("trajectory_format") != "mini-swe-agent-1.1":
+            raise ValueError("Resume trajectory must use trajectory format mini-swe-agent-1.1")
+        messages = trajectory.get("messages")
+        if not isinstance(messages, list) or not messages or not all(isinstance(message, dict) for message in messages):
+            raise ValueError("Resume trajectory must contain a non-empty messages list")
+        info = trajectory.get("info")
+        if not isinstance(info, dict) or info.get("exit_status") != "":
+            raise ValueError("Resume trajectory must not have an exit status")
+        if any(message.get("role") == "exit" for message in messages):
+            raise ValueError("Resume trajectory must not contain an exit message")
+        model_stats = info.get("model_stats")
+        if not isinstance(model_stats, dict):
+            raise ValueError("Resume trajectory must contain model stats")
+        cost, n_calls = model_stats.get("instance_cost"), model_stats.get("api_calls")
+        if (
+            isinstance(cost, bool)
+            or not isinstance(cost, (int, float))
+            or not math.isfinite(cost)
+            or cost < 0
+            or isinstance(n_calls, bool)
+            or not isinstance(n_calls, int)
+            or n_calls < 0
+        ):
+            raise ValueError("Resume trajectory must contain valid cost and API call counters")
+        self.messages = messages
+        self.cost = float(cost)
+        self.n_calls = n_calls
+        self.n_consecutive_format_errors = 0
+        for message in reversed(messages):
+            extra = message.get("extra", {})
+            if not isinstance(extra, dict) or extra.get("interrupt_type") != "FormatError":
+                break
+            self.n_consecutive_format_errors += 1
+        self._start_time = time.time()
+        return self._run_loop()
+
+    def _run_loop(self) -> dict:
         while True:
             try:
                 self.step()

@@ -27,17 +27,17 @@ agent = DefaultAgent(
 agent.run(task)
 ```
 
-## Resume an incomplete text-completions trajectory
+## Resume an incomplete trajectory
 
-`DefaultTextCompletionsAgent` can continue an incomplete `mini-swe-agent-1.1` trajectory:
+`DefaultAgent` and `DefaultTextCompletionsAgent` can continue an incomplete `mini-swe-agent-1.1` trajectory:
 
 ```python
 from pathlib import Path
 
-from minisweagent.agents.default_text_completions import DefaultTextCompletionsAgent
+from minisweagent.agents.default import DefaultAgent
 
-resume_agent = DefaultTextCompletionsAgent(
-    get_model(input_model_name=model_name, config={"model_class": "litellm_text_completion"}),
+resume_agent = DefaultAgent(
+    get_model(input_model_name=model_name),
     LocalEnvironment(),
     system_template="",
     instance_template="",
