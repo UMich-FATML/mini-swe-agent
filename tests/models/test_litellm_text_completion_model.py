@@ -20,14 +20,23 @@ def make_response(text: str, finish_reason: str = "stop") -> litellm.TextComplet
 
 
 class DeterministicTextCompletionModel(LitellmTextCompletionModel):
-    def __init__(self, response, tokenizer_path):
-        super().__init__(model_name=f"hosted_vllm/{tokenizer_path}")
+    def __init__(self, response, tokenizer_path, parser="glm47_moe"):
+        super().__init__(
+            model_name="hosted_vllm/test-model",
+            tokenizer_name=str(tokenizer_path),
+            reasoning_parser=parser,
+            tool_call_parser=parser,
+        )
         self.response = response
         self.prompt = ""
 
-    def _query(self, prompt: str, **kwargs):
+    def _query(self, prompt: str, *, starts_with_thinking=None, **kwargs):
         self.prompt = prompt
-        self.response._hidden_params["starts_with_thinking"] = prompt.rstrip().endswith("<think>")
+        if starts_with_thinking is None:
+            starts_with_thinking = prompt.rstrip().endswith(
+                "<think>" if self.config.reasoning_parser == "glm47_moe" else "<|open|>think<|sep|>"
+            )
+        self.response._hidden_params["starts_with_thinking"] = starts_with_thinking
         return self.response
 
     def _calculate_cost(self, response) -> dict[str, float]:
@@ -54,6 +63,29 @@ def save_tokenizer(path):
             "{% if message.tool_call_id is defined %}:{{ message.tool_call_id }}{% endif %}{{ '\\n' }}"
             "{% endfor %}"
             "{% if add_generation_prompt %}assistant:<think>{% endif %}"
+        ),
+    ).save_pretrained(path)
+
+
+def save_kimi_tokenizer(path):
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<unk>": 0}, unk_token="<unk>")),
+        unk_token="<unk>",
+        chat_template=(
+            "{% for message in messages %}"
+            "{% if message.role == 'assistant' %}"
+            '<|open|>message role="assistant"<|sep|><|open|>think<|sep|>'
+            "{{ message.reasoning_content }}"
+            "<|close|>think<|sep|><|open|>response<|sep|>{{ message.content }}"
+            "<|close|>response<|sep|><|close|>message<|sep|><|end_of_msg|>"
+            "{% else %}"
+            '<|open|>message role="{{ message.role }}"<|sep|>{{ message.content }}'
+            "<|close|>message<|sep|><|end_of_msg|>"
+            "{% endif %}"
+            "{% endfor %}"
+            "{% if add_generation_prompt %}"
+            '<|open|>message role="assistant"<|sep|><|open|>think<|sep|>'
+            "{% endif %}"
         ),
     ).save_pretrained(path)
 
@@ -188,3 +220,122 @@ def test_text_completion_rejects_invalid_complete_tool_calls(tmp_path, reset_glo
     assert exc.value.messages[0]["content"].startswith(f"True:{error}")
     assert exc.value.messages[0]["extra"]["response"] == response.model_dump(mode="json")
     assert exc.value.messages[0]["extra"]["cost"] == 0.25
+
+
+def test_kimi_k3_parses_reasoning_response_and_typed_tool_calls(tmp_path, reset_global_stats):
+    save_kimi_tokenizer(tmp_path)
+    model = DeterministicTextCompletionModel(
+        make_response(
+            "private reasoning"
+            "<|close|>think<|sep|>"
+            "<|open|> response <|sep|>visible response<|close|> response <|sep|>"
+            "<|open|> tools <|sep|>"
+            '<|open|> call tool="bash" index="1" <|sep|>'
+            '<|open|> argument key="command" type="string" <|sep|>printf \'a\\nb\''
+            "<|close|> argument <|sep|>"
+            '<|open|> argument key="timeout" type="number" <|sep|>2'
+            "<|close|> argument <|sep|>"
+            "<|close|> call <|sep|>"
+            '<|open|>call tool="bash" index="2"<|sep|>'
+            '<|open|>json type="object"<|sep|>{"command":"pwd"}<|close|>json<|sep|>'
+            "<|close|>call<|sep|>"
+            "<|close|> tools <|sep|>"
+            "<|close|> message <|sep|><|end_of_msg|>"
+        ),
+        tmp_path,
+        "kimi_k3",
+    )
+
+    message = model.query([{"role": "user", "content": "task"}])
+
+    assert model.prompt.endswith('<|open|>message role="assistant"<|sep|><|open|>think<|sep|>')
+    assert message["reasoning_content"] == "private reasoning"
+    assert message["content"] == "visible response"
+    assert [call["function"] for call in message["tool_calls"]] == [
+        {"name": "bash", "arguments": '{"command": "printf \'a\\\\nb\'", "timeout": 2}'},
+        {"name": "bash", "arguments": '{"command": "pwd"}'},
+    ]
+    assert message["extra"]["actions"] == [
+        {"command": "printf 'a\\nb'", "tool_call_id": "call_response_0"},
+        {"command": "pwd", "tool_call_id": "call_response_1"},
+    ]
+
+
+def test_kimi_k3_continues_partial_advisor_reasoning(tmp_path, reset_global_stats):
+    save_kimi_tokenizer(tmp_path)
+    model = DeterministicTextCompletionModel(
+        make_response(
+            " and inspect the result"
+            "<|close|>think<|sep|><|open|>response<|sep|><|close|>response<|sep|>"
+            "<|open|>tools<|sep|>"
+            '<|open|>call tool="bash" index="1"<|sep|>'
+            '<|open|>argument key="command" type="string"<|sep|>git status --short'
+            "<|close|>argument<|sep|><|close|>call<|sep|>"
+            "<|close|>tools<|sep|><|close|>message<|sep|><|end_of_msg|>"
+        ),
+        tmp_path,
+        "kimi_k3",
+    )
+
+    message = model.query(
+        [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "reasoning_content": "Check the tests", "content": ""},
+        ],
+        add_generation_prompt=False,
+    )
+
+    assert model.prompt.endswith("<|open|>think<|sep|>Check the tests")
+    assert "<|open|>response<|sep|>" not in model.prompt
+    assert message["reasoning_content"] == " and inspect the result"
+    assert message["extra"]["actions"] == [{"command": "git status --short", "tool_call_id": "call_response_0"}]
+
+
+@pytest.mark.parametrize(
+    ("text", "has_tool_calls", "error"),
+    [
+        (
+            "unfinished reasoning"
+            '<|open|>tools<|sep|><|open|>call tool="bash" index="1"<|sep|>'
+            '<|open|>argument key="command" type="string"<|sep|>echo hidden'
+            "<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>",
+            False,
+            "No tool calls found",
+        ),
+        (
+            "<|close|>think<|sep|><|open|>response<|sep|><|close|>response<|sep|>"
+            "<|open|>tools<|sep|>"
+            '<|open|>call tool="bash" index="1"<|sep|>'
+            '<|open|>argument key="command" type="string"<|sep|>echo safe'
+            "<|close|>argument<|sep|><|close|>call<|sep|>"
+            '<|open|>call tool="bash" index="2"<|sep|>',
+            True,
+            "Error parsing tool call arguments",
+        ),
+        (
+            "<|close|>think<|sep|><|open|>response<|sep|><|close|>response<|sep|>"
+            '<|open|>tools<|sep|><|open|>call tool="bash" index="1"<|sep|>'
+            '<|open|>argument key="command" type="boolean"<|sep|>true'
+            "<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>",
+            True,
+            "must be a string",
+        ),
+    ],
+)
+def test_kimi_k3_rejects_truncated_or_invalid_calls(
+    tmp_path,
+    reset_global_stats,
+    text,
+    has_tool_calls,
+    error,
+):
+    save_kimi_tokenizer(tmp_path)
+    model = DeterministicTextCompletionModel(make_response(text, "length"), tmp_path, "kimi_k3")
+    model.config.format_error_template = "{{ has_tool_calls }}:{{ error }}"
+
+    with pytest.raises(FormatError) as exc:
+        model.query([{"role": "user", "content": "task"}])
+
+    assert exc.value.messages[0]["content"].startswith(f"{has_tool_calls}:")
+    assert error in exc.value.messages[0]["content"]
+    assert exc.value.messages[0]["extra"]["response"] == model.response.model_dump(mode="json")

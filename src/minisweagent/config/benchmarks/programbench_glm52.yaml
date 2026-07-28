@@ -4,6 +4,8 @@ model:
   model_name: hosted_vllm/zai-org/glm-5.2-fp8
   model_class: litellm_text_completion
   cost_tracking: ignore_errors
+  reasoning_parser: glm47_moe
+  tool_call_parser: glm47_moe
   model_kwargs:
     api_base: http://fs-mbz-gpu-404:8000/v1
     drop_params: true

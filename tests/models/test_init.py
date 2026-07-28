@@ -161,14 +161,23 @@ class TestGetModel:
         model_name = f"hosted_vllm/{tmp_path}"
         model = get_model(
             model_name,
-            {"cost_tracking": "ignore_errors"},
+            {
+                "cost_tracking": "ignore_errors",
+                "reasoning_parser": "glm47_moe",
+                "tool_call_parser": "glm47_moe",
+            },
             required_model_class="litellm_text_completion",
         )
         assert isinstance(model, LitellmTextCompletionModel)
         assert isinstance(
             get_model(
                 model_name,
-                {"model_class": "litellm_text_completion", "cost_tracking": "ignore_errors"},
+                {
+                    "model_class": "litellm_text_completion",
+                    "cost_tracking": "ignore_errors",
+                    "reasoning_parser": "glm47_moe",
+                    "tool_call_parser": "glm47_moe",
+                },
                 required_model_class="litellm_text_completion",
             ),
             LitellmTextCompletionModel,
