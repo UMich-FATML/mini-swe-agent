@@ -29,6 +29,34 @@ class FormatErrorModel(DeterministicModel):
         )
 
 
+class RecordingToolcallModel(DeterministicToolcallModel):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.query_kwargs: list[dict] = []
+
+    def query(self, messages: list[dict], **kwargs) -> dict:
+        self.query_kwargs.append(kwargs)
+        return super().query(messages, **kwargs)
+
+
+class FormatErrorThenModel(DeterministicModel):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.query_kwargs: list[dict] = []
+
+    def query(self, messages: list[dict], **kwargs) -> dict:
+        self.query_kwargs.append(kwargs)
+        if len(self.query_kwargs) == 1:
+            raise FormatError(
+                {
+                    "role": "user",
+                    "content": "Invalid model response",
+                    "extra": {"interrupt_type": "FormatError", "cost": 0.25},
+                }
+            )
+        return super().query(messages, **kwargs)
+
+
 def make_agent(model, **kwargs) -> DefaultAgent:
     return DefaultAgent(
         model,
@@ -126,6 +154,128 @@ def test_resume_continues_incomplete_trajectory(tmp_path, model_class, initial_o
         "api_calls": 2,
     }
     assert source_path.read_text() == source_text
+
+
+def test_resume_completes_partial_assistant_message_once(tmp_path):
+    trajectory_path = tmp_path / "partial.traj.json"
+    output_path = tmp_path / "resumed.traj.json"
+    write_trajectory(
+        trajectory_path,
+        messages=[
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "task"},
+            {
+                "role": "assistant",
+                "reasoning_content": "Check missing cases.",
+                "content": "I will ",
+                "extra": {"seed": True, "details": {"seed": True}},
+            },
+        ],
+        cost=0.5,
+        n_calls=4,
+    )
+    continued = make_toolcall_output(
+        "test them.",
+        [
+            {
+                "id": "call_continued",
+                "type": "function",
+                "function": {"name": "bash", "arguments": '{"command": "printf checked"}'},
+            }
+        ],
+        [{"command": "printf checked", "tool_call_id": "call_continued"}],
+    )
+    continued["extra"] |= {"response": {"id": "continued"}, "details": {"response": True}}
+    model = RecordingToolcallModel(
+        outputs=[
+            continued,
+            make_toolcall_output(
+                "done",
+                [
+                    {
+                        "id": "call_resumed",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": _SUBMIT_COMMAND})},
+                    }
+                ],
+                [{"command": _SUBMIT_COMMAND, "tool_call_id": "call_resumed"}],
+            ),
+        ]
+    )
+    agent = make_agent(model, output_path=output_path)
+
+    assert agent.resume(trajectory_path, add_generation_prompt=False) == {
+        "exit_status": "Submitted",
+        "submission": "resumed\n",
+    }
+    assert model.query_kwargs == [{"add_generation_prompt": False}, {}]
+    assert [message["role"] for message in agent.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "exit",
+    ]
+    assert agent.messages[2]["reasoning_content"] == "Check missing cases."
+    assert agent.messages[2]["content"] == "I will test them."
+    assert agent.messages[2]["tool_calls"] == continued["tool_calls"]
+    assert agent.messages[2]["extra"]["actions"] == continued["extra"]["actions"]
+    assert agent.messages[2]["extra"]["response"] == {"id": "continued"}
+    assert agent.messages[2]["extra"]["details"] == {"seed": True, "response": True}
+    assert agent.messages[3]["tool_call_id"] == "call_continued"
+    assert agent.n_calls == 6
+    assert agent.cost == 2.5
+    assert json.loads(output_path.read_text())["messages"] == agent.messages
+
+
+@pytest.mark.parametrize(
+    ("add_generation_prompt", "expected_kwargs"),
+    [(True, {}), (False, {"add_generation_prompt": False})],
+)
+def test_resume_generation_prompt_option_without_partial_assistant(tmp_path, add_generation_prompt, expected_kwargs):
+    trajectory_path = tmp_path / "incomplete.traj.json"
+    write_trajectory(trajectory_path)
+    model = RecordingToolcallModel(
+        outputs=[
+            make_toolcall_output(
+                "done",
+                [
+                    {
+                        "id": "call_resumed",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": _SUBMIT_COMMAND})},
+                    }
+                ],
+                [{"command": _SUBMIT_COMMAND, "tool_call_id": "call_resumed"}],
+            )
+        ]
+    )
+
+    assert (
+        make_agent(model).resume(trajectory_path, add_generation_prompt=add_generation_prompt)["exit_status"]
+        == "Submitted"
+    )
+    assert model.query_kwargs == [expected_kwargs]
+
+
+def test_resume_resets_partial_completion_after_format_error(tmp_path):
+    trajectory_path = tmp_path / "partial.traj.json"
+    write_trajectory(
+        trajectory_path,
+        messages=[
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "reasoning_content": "Check missing cases.", "content": ""},
+        ],
+    )
+    model = FormatErrorThenModel(outputs=[make_output("done", [{"command": _SUBMIT_COMMAND}])])
+    agent = make_agent(model)
+
+    assert agent.resume(trajectory_path, add_generation_prompt=False)["exit_status"] == "Submitted"
+    assert model.query_kwargs == [{"add_generation_prompt": False}, {}]
+    assert [message["role"] for message in agent.messages[-3:]] == ["user", "assistant", "exit"]
+    assert agent.messages[-3]["extra"]["interrupt_type"] == "FormatError"
 
 
 def test_resume_restores_current_limits(tmp_path):

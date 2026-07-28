@@ -48,6 +48,7 @@ class DefaultAgent:
         self.cost = 0.0
         self.n_calls = 0
         self.n_consecutive_format_errors = 0
+        self._complete_partial_message = False
         self._start_time = time.time()
 
     def get_template_vars(self, **kwargs) -> dict:
@@ -89,6 +90,7 @@ class DefaultAgent:
     def run(self, task: str = "", **kwargs) -> dict:
         """Run step() until agent is finished. Returns dictionary with exit_status, submission keys."""
         self.extra_template_vars |= {"task": task, **kwargs}
+        self._complete_partial_message = False
         self.messages = []
         self.add_messages(
             self.model.format_message(role="system", content=self._render_template(self.config.system_template)),
@@ -96,7 +98,7 @@ class DefaultAgent:
         )
         return self._run_loop()
 
-    def resume(self, trajectory_path: Path) -> dict:
+    def resume(self, trajectory_path: Path, *, add_generation_prompt: bool = True) -> dict:
         """Continue an incomplete trajectory without adding new prompt messages."""
         if not trajectory_path.name.endswith(".traj.json"):
             raise ValueError("Resume trajectory must have a .traj.json suffix")
@@ -134,6 +136,7 @@ class DefaultAgent:
             if not isinstance(extra, dict) or extra.get("interrupt_type") != "FormatError":
                 break
             self.n_consecutive_format_errors += 1
+        self._complete_partial_message = not add_generation_prompt
         self._start_time = time.time()
         return self._run_loop()
 
@@ -190,14 +193,25 @@ class DefaultAgent:
                     "extra": {"exit_status": "TimeExceeded", "submission": ""},
                 }
             )
+        complete_partial_message = self._complete_partial_message
+        self._complete_partial_message = False
         self.n_calls += 1
-        message = self._query_model()
+        message = self._query_model(**({"add_generation_prompt": False} if complete_partial_message else {}))
         self.cost += message.get("extra", {}).get("cost", 0.0)
-        self.add_messages(message)
+        if complete_partial_message and self.messages[-1].get("role") == "assistant":
+            previous = self.messages[-1]
+            continuation = message
+            message = recursive_merge(previous, continuation)
+            for key in ("reasoning_content", "content"):
+                if key in previous or key in continuation:
+                    message[key] = (previous.get(key) or "") + (continuation.get(key) or "")
+            self.messages[-1] = message
+        else:
+            self.add_messages(message)
         return message
 
-    def _query_model(self) -> dict:
-        return self.model.query(self.messages)
+    def _query_model(self, **kwargs) -> dict:
+        return self.model.query(self.messages, **kwargs)
 
     def execute_actions(self, message: dict) -> list[dict]:
         """Execute actions in message, add observation messages, return them."""

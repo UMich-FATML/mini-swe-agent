@@ -52,6 +52,12 @@ must have an empty `info.exit_status` and no `role: exit` message; completed and
 rejected. The current model must accept the trajectory's saved message format. Step and cost limits apply to the
 restored cumulative totals.
 
+For text-completion models, `resume_agent.resume(path, add_generation_prompt=False)` continues the final rendered
+message instead of adding a new assistant generation prompt. This setting applies only to the first resumed model
+call. If the trajectory ends with a partial assistant message, the generated content, tool calls, and metadata are
+merged into that message so later calls reconstruct the completed assistant turn. Other trajectory endings are not
+validated, and the current model and tokenizer must support continuation without a generation prompt.
+
 !!! warning "Execution environment is not restored"
 
     Trajectories contain conversation state, not filesystem or container state. Preserve the previous environment or

@@ -129,8 +129,15 @@ def test_text_completion_without_thinking_prefix_parses_visible_tool_call(tmp_pa
         tmp_path,
     )
 
-    message = model.query([{"role": "user", "content": "task"}], add_generation_prompt=False)
+    message = model.query(
+        [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "reasoning_content": "Check missing cases.", "content": ""},
+        ],
+        add_generation_prompt=False,
+    )
 
+    assert model.prompt.endswith("assistant:<think>Check missing cases.</think>\n")
     assert "reasoning_content" not in message
     assert message["function_call"] is None
     assert message["provider_specific_fields"] is None
