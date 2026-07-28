@@ -1,0 +1,31 @@
+agent:
+  agent_class: default
+model:
+  model_name: hosted_vllm/moonshotai/Kimi-K3
+  model_class: litellm_text_completion
+  cost_tracking: ignore_errors
+  tokenizer_name: moonshotai/Kimi-K3
+  tokenizer_kwargs:
+    revision: 9f62e4e9fffbd0a83ddd60e1c209d828994b3569
+    trust_remote_code: true
+  reasoning_parser: kimi_k3
+  tool_call_parser: kimi_k3
+  model_kwargs:
+    drop_params: true
+    max_tokens: 131072
+    temperature: 1.0
+    top_p: 0.95
+environment:
+  environment_class: singularity
+  executable: apptainer
+  exec_args:
+    - "--containall"
+    - "--cleanenv"
+    - "--no-home"
+    - "--no-mount"
+    - "cwd"
+    - "--no-mount"
+    - "bind-paths"
+    - "--net"
+    - "--network"
+    - "none"

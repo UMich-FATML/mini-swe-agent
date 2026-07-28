@@ -201,6 +201,8 @@ def test_programbench_glm52_config_uses_default_agent_prompt():
     assert get_agent_class(glm["agent"]["agent_class"]) is DefaultAgent
     assert glm["model"]["model_class"] == "litellm_text_completion"
     assert glm["model"]["cost_tracking"] == "ignore_errors"
+    assert glm["model"]["reasoning_parser"] == "glm47_moe"
+    assert glm["model"]["tool_call_parser"] == "glm47_moe"
     assert not {"tokenizer_name", "prompt_template", "chat_template"} & glm["model"].keys()
     assert "format_error_template" not in glm["model"]
     assert glm["model"]["model_kwargs"] == {
@@ -213,6 +215,45 @@ def test_programbench_glm52_config_uses_default_agent_prompt():
     assert '[Makes bash tool call with {"command": "ls -la"} as arguments]' in prompt
     assert "```bash\nanything\n```" in prompt
     assert "mswea_bash_command" not in prompt
+
+
+def test_programbench_kimi_k3_config_uses_native_tokenizer_protocol():
+    kimi = get_config_from_spec(package_dir / "config" / "benchmarks" / "programbench_kimi_k3.yaml")
+
+    assert kimi["agent"]["agent_class"] == "default"
+    assert kimi["model"]["model_class"] == "litellm_text_completion"
+    assert kimi["model"]["tokenizer_name"] == "moonshotai/Kimi-K3"
+    assert kimi["model"]["tokenizer_kwargs"] == {
+        "revision": "9f62e4e9fffbd0a83ddd60e1c209d828994b3569",
+        "trust_remote_code": True,
+    }
+    assert kimi["model"]["reasoning_parser"] == "kimi_k3"
+    assert kimi["model"]["tool_call_parser"] == "kimi_k3"
+    assert not {"api_base", "api_key"} & kimi["model"]["model_kwargs"].keys()
+
+
+@pytest.mark.parametrize(
+    ("script_name", "array"),
+    [
+        ("programbench_kimi_k3.sbatch", "0-200%4"),
+        (
+            "programbench_advisor_kimi_k3.sbatch",
+            "0,20,33,50,74,81,89,109,136,138,160,161,164,166,188,189,195",
+        ),
+    ],
+)
+def test_kimi_k3_launchers_load_gateway_and_credential_at_runtime(script_name, array):
+    script = (package_dir.parent.parent / "scripts" / script_name).read_text()
+
+    assert f"#SBATCH --array={array}" in script
+    assert "#SBATCH --partition=main" in script
+    assert "/mnt/weka/shrd/k2pta/comet/gateway.json" in script
+    assert 'dotenv_values(sys.argv[1]).get("COMET_API_KEY")' in script
+    assert "f\"{os.environ['HOSTED_VLLM_API_BASE']}/models\"" in script
+    assert "Kimi gateway must expose exactly one model ID" in script
+    assert "-c src/minisweagent/config/benchmarks/programbench_kimi_k3.yaml" in script
+    assert '--model "${KIMI_MODEL}"' in script
+    assert "ck_" not in script
 
 
 @pytest.mark.slow

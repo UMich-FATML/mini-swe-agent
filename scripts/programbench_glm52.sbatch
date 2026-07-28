@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=programbench-glm52
-#SBATCH --partition=cpuonly
+#SBATCH --partition=main
 #SBATCH --account=k2m
 #SBATCH --qos=k2m
 #SBATCH --array=0-200%4

@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=programbench-kimi-k3
+#SBATCH --partition=main
+#SBATCH --account=k2m
+#SBATCH --qos=k2m
+#SBATCH --array=0-200%4
+#SBATCH --cpus-per-task=10
+#SBATCH --mem=16G
+#SBATCH --time=48:00:00
+#SBATCH --output=logs/programbench-kimi-k3-%A_%a.out
+#SBATCH --error=logs/programbench-kimi-k3-%A_%a.err
+
+set -euo pipefail
+
+if [[ -n "${SLURM_SUBMIT_DIR:-}" ]]; then
+    ADVISOR_ROOT="${SLURM_SUBMIT_DIR}"
+else
+    ADVISOR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+if [[ ! -f "${ADVISOR_ROOT}/pixi.toml" ]]; then
+    echo "Could not locate the advisor checkout at ${ADVISOR_ROOT}" >&2
+    exit 2
+fi
+cd "${ADVISOR_ROOT}"
+
+TASK_INDEX="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID is required}"
+if (( TASK_INDEX < 0 || TASK_INDEX > 200 )); then
+    echo "ProgramBench task index must be between 0 and 200, got ${TASK_INDEX}" >&2
+    exit 2
+fi
+
+GATEWAY_FILE="${COMET_GATEWAY_FILE:-/mnt/weka/shrd/k2pta/comet/gateway.json}"
+export HOSTED_VLLM_API_BASE="$(
+    pixi run --as-is python - "${GATEWAY_FILE}" <<'PY'
+import json
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+gateway = json.loads(Path(sys.argv[1]).read_text())
+base_url = gateway.get("base_url", "").rstrip("/") if isinstance(gateway, dict) else ""
+parsed = urlparse(base_url)
+if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    raise SystemExit(f"Invalid base_url in {sys.argv[1]}")
+print(base_url)
+PY
+)"
+export HOSTED_VLLM_API_KEY="$(
+    pixi run --as-is python - "${ADVISOR_ROOT}/.env" <<'PY'
+import sys
+
+from dotenv import dotenv_values
+
+api_key = dotenv_values(sys.argv[1]).get("COMET_API_KEY")
+if not api_key:
+    raise SystemExit(f"COMET_API_KEY is missing from {sys.argv[1]}")
+print(api_key)
+PY
+)"
+KIMI_MODEL="$(
+    pixi run --as-is python - <<'PY'
+import json
+import os
+from urllib.request import ProxyHandler, Request, build_opener
+
+request = Request(
+    f"{os.environ['HOSTED_VLLM_API_BASE']}/models",
+    headers={"Authorization": f"Bearer {os.environ['HOSTED_VLLM_API_KEY']}"},
+)
+with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
+    models = json.load(response).get("data")
+if (
+    not isinstance(models, list)
+    or len(models) != 1
+    or not isinstance(models[0], dict)
+    or not isinstance(models[0].get("id"), str)
+):
+    raise SystemExit("Kimi gateway must expose exactly one model ID")
+print(f"hosted_vllm/{models[0]['id']}")
+PY
+)"
+
+RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_results_kimi_k3}"
+JOB_TMP_ROOT="${SLURM_TMPDIR:-/tmp/programbench-${USER}-${SLURM_JOB_ID}}"
+mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
+
+export TMPDIR="${JOB_TMP_ROOT}"
+export HF_HOME="${HF_HOME:-/mnt/weka/home/yuekai.sun/shrd/huggingface}"
+export APPTAINER_CACHEDIR="${ADVISOR_ROOT}/.apptainer/cache"
+export PROGRAMBENCH_APPTAINER_TMPDIR="${JOB_TMP_ROOT}/evaluation"
+export PROGRAMBENCH_APPTAINER_EXECUTABLE="apptainer"
+export MSWEA_SINGULARITY_EXECUTABLE="apptainer"
+export MSWEA_COST_TRACKING="ignore_errors"
+
+SLICE="${TASK_INDEX}:$((TASK_INDEX + 1))"
+INSTANCE_ID="$(
+    pixi run --as-is python - "${TASK_INDEX}" <<'PY'
+import sys
+
+from programbench.utils.instance_filters import filter_instances
+from programbench.utils.load_data import load_all_instances
+
+index = int(sys.argv[1])
+instances = filter_instances(
+    load_all_instances(include_tests=False),
+    slice_spec=f"{index}:{index + 1}",
+)
+print(instances[0]["instance_id"])
+PY
+)"
+
+echo "Generating ${INSTANCE_ID} (ProgramBench slice ${SLICE})"
+pixi run --as-is mini-extra programbench \
+    -c src/minisweagent/config/benchmarks/programbench.yaml \
+    -c src/minisweagent/config/benchmarks/programbench_kimi_k3.yaml \
+    --model "${KIMI_MODEL}" \
+    --environment-class singularity \
+    --slice "${SLICE}" \
+    --workers 1 \
+    --output "${RUN_DIR}"
+
+SUBMISSION="${RUN_DIR}/${INSTANCE_ID}/submission.tar.gz"
+TRAJECTORY="${RUN_DIR}/${INSTANCE_ID}/${INSTANCE_ID}.traj.json"
+if [[ ! -s "${TRAJECTORY}" || ! -s "${SUBMISSION}" ]]; then
+    echo "Generation did not produce both ${TRAJECTORY} and ${SUBMISSION}" >&2
+    exit 1
+fi
+pixi run --as-is python -c \
+    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
+    "${TRAJECTORY}" "${SUBMISSION}"
+
+echo "Evaluating ${INSTANCE_ID} with Apptainer"
+pixi run --as-is programbench eval "${RUN_DIR}" \
+    --runtime apptainer \
+    --container-executable apptainer \
+    --slice "${SLICE}" \
+    --workers 1 \
+    --branch-workers 1 \
+    --cpus "${SLURM_CPUS_PER_TASK:-10}"
+
+EVAL_JSON="${RUN_DIR}/${INSTANCE_ID}/${INSTANCE_ID}.eval.json"
+if [[ ! -s "${EVAL_JSON}" ]]; then
+    echo "Evaluation did not produce ${EVAL_JSON}" >&2
+    exit 1
+fi
+
+echo "Completed ${INSTANCE_ID}: ${EVAL_JSON}"
