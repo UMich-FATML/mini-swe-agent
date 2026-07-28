@@ -16,6 +16,11 @@ subcommands = [
     ("minisweagent.run.benchmarks.swebench", ["swebench"], "Evaluate on SWE-bench (batch mode)"),
     ("minisweagent.run.benchmarks.swebench_single", ["swebench-single"], "Evaluate on SWE-bench (single instance)"),
     ("minisweagent.run.benchmarks.programbench", ["programbench"], "Run on ProgramBench (batch mode)"),
+    (
+        "minisweagent.run.benchmarks.programbench_with_advisor",
+        ["programbench-with-advisor"],
+        "Run on ProgramBench with evaluation-guided resumptions",
+    ),
 ]
 
 

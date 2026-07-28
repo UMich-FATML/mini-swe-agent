@@ -416,6 +416,7 @@ def test_mini_e_help():
         ("inspect", ["inspect", "i", "inspector"]),
         ("swebench", ["swebench"]),
         ("swebench-single", ["swebench-single"]),
+        ("programbench-with-advisor", ["programbench-with-advisor"]),
     ],
 )
 def test_mini_extra_subcommand_help(subcommand: str, aliases: list[str]):
