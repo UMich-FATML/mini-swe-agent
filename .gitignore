@@ -8,6 +8,7 @@ preds.json
 .pixi/
 programbench_results/
 programbench_results_*/
+programbench_with_advisor_results_*/
 .programbench-advisor-cache/
 .apptainer/
 logs/

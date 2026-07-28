@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=programbench-advisor-glm52
+#SBATCH --partition=main
+#SBATCH --account=k2m
+#SBATCH --qos=k2m
+#SBATCH --array=0,20,33,50,74,81,89,109,136,138,160,161,164,166,188,189,195
+#SBATCH --cpus-per-task=10
+#SBATCH --mem=16G
+#SBATCH --time=48:00:00
+#SBATCH --output=logs/programbench-advisor-glm52-%A_%a.out
+#SBATCH --error=logs/programbench-advisor-glm52-%A_%a.err
+
+set -euo pipefail
+
+if [[ -n "${SLURM_SUBMIT_DIR:-}" ]]; then
+    ADVISOR_ROOT="${SLURM_SUBMIT_DIR}"
+else
+    ADVISOR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
+if [[ ! -f "${ADVISOR_ROOT}/pixi.toml" ]]; then
+    echo "Could not locate the advisor checkout at ${ADVISOR_ROOT}" >&2
+    exit 2
+fi
+cd "${ADVISOR_ROOT}"
+
+TASK_INDEX="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID is required}"
+case "${TASK_INDEX}" in
+    0|20|33|50|74|81|89|109|136|138|160|161|164|166|188|189|195) ;;
+    *)
+        echo "ProgramBench task index is not part of the GLM-5.2 advisor rerun: ${TASK_INDEX}" >&2
+        exit 2
+        ;;
+esac
+
+RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_with_advisor_results_glm52}"
+JOB_KEY="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:?SLURM_JOB_ID is required}}_${TASK_INDEX}"
+JOB_TMP_ROOT="${SLURM_TMPDIR:-${ADVISOR_ROOT}/.programbench-advisor-cache/tmp/${JOB_KEY}}"
+mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
+
+export TMPDIR="${JOB_TMP_ROOT}"
+export HF_HOME="${HF_HOME:-/mnt/weka/home/yuekai.sun/shrd/huggingface}"
+export APPTAINER_CACHEDIR="${ADVISOR_ROOT}/.apptainer/cache"
+export PROGRAMBENCH_APPTAINER_TMPDIR="${JOB_TMP_ROOT}/evaluation"
+export PROGRAMBENCH_APPTAINER_EXECUTABLE="apptainer"
+export MSWEA_SINGULARITY_EXECUTABLE="apptainer"
+export MSWEA_COST_TRACKING="ignore_errors"
+
+SLICE="${TASK_INDEX}:$((TASK_INDEX + 1))"
+INSTANCE_ID="$(
+    pixi run --as-is python - "${TASK_INDEX}" <<'PY'
+import sys
+
+from programbench.utils.instance_filters import filter_instances
+from programbench.utils.load_data import load_all_instances
+
+index = int(sys.argv[1])
+instances = filter_instances(
+    load_all_instances(include_tests=False),
+    slice_spec=f"{index}:{index + 1}",
+)
+print(instances[0]["instance_id"])
+PY
+)"
+
+echo "Running advisor for ${INSTANCE_ID} (ProgramBench slice ${SLICE})"
+pixi run --as-is mini-extra programbench-with-advisor \
+    -c src/minisweagent/config/benchmarks/programbench.yaml \
+    -c src/minisweagent/config/benchmarks/programbench_glm52.yaml \
+    --environment-class singularity \
+    --slice "${SLICE}" \
+    --workers 1 \
+    --output "${RUN_DIR}"
+
+INSTANCE_DIR="${RUN_DIR}/${INSTANCE_ID}"
+TRAJECTORY="${INSTANCE_DIR}/${INSTANCE_ID}.traj.json"
+SUBMISSION="${INSTANCE_DIR}/submission.tar.gz"
+EVALUATION="${INSTANCE_DIR}/${INSTANCE_ID}.eval.json"
+ATTEMPT_DIR="${INSTANCE_DIR}/attempts/001"
+ARTIFACTS=(
+    "${TRAJECTORY}"
+    "${SUBMISSION}"
+    "${EVALUATION}"
+    "${ATTEMPT_DIR}/${INSTANCE_ID}.traj.json"
+    "${ATTEMPT_DIR}/submission.tar.gz"
+    "${ATTEMPT_DIR}/${INSTANCE_ID}.eval.json"
+)
+for artifact in "${ARTIFACTS[@]}"; do
+    if [[ ! -s "${artifact}" ]]; then
+        echo "Advisor run did not produce ${artifact}" >&2
+        exit 1
+    fi
+done
+pixi run --as-is python -c \
+    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
+    "${TRAJECTORY}" "${SUBMISSION}"
+
+echo "Completed advisor run for ${INSTANCE_ID}: ${EVALUATION}"
