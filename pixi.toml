@@ -14,9 +14,11 @@ programbench = { path = "../programbench", editable = true }
 pytest = ">=9,<10"
 pytest-asyncio = ">=1,<2"
 transformers = ">=4.42"
+harbor = "==0.20.0"
 
 [tasks]
-check = "python -c \"from pathlib import Path; import minisweagent, programbench; assert Path(minisweagent.__file__).resolve().is_relative_to(Path.cwd() / 'src'); assert Path(programbench.__file__).resolve().is_relative_to(Path.cwd().parent / 'programbench' / 'src')\""
+check = "python -c \"from pathlib import Path; import harbor, minisweagent, programbench; assert harbor.__version__ == '0.20.0'; assert Path(minisweagent.__file__).resolve().is_relative_to(Path.cwd() / 'src'); assert Path(programbench.__file__).resolve().is_relative_to(Path.cwd().parent / 'programbench' / 'src')\""
 programbench-help = "mini-extra programbench --help"
+frontierbench-help = "mini-extra frontierbench --help"
 programbench-glm52 = "MSWEA_COST_TRACKING=ignore_errors mini-extra programbench -c src/minisweagent/config/benchmarks/programbench.yaml -c src/minisweagent/config/benchmarks/programbench_glm52.yaml"
 programbench-glm52-submit = "mkdir -p logs && sbatch scripts/programbench_glm52.sbatch"

@@ -1,0 +1,59 @@
+# Default config for FrontierBench inference through Harbor.
+
+agent:
+  system_template: |
+    You are a helpful assistant that can interact with a computer shell to solve tasks.
+  instance_template: |
+    {{ task }}
+
+    Work in `/app`. Inspect the available files, implement the requested result, and verify it.
+    When finished, submit by running this exact command on its own:
+
+    `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+
+    Every response must include at least one bash tool call.
+  step_limit: 250
+  cost_limit: 3
+
+environment:
+  cwd: /app
+  timeout: 180
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    LESS: -R
+    PIP_PROGRESS_BAR: "off"
+    TQDM_DISABLE: "1"
+
+model:
+  observation_template: |
+    {% if output.exception_info -%}
+    <exception>{{ output.exception_info }}</exception>
+    {% endif -%}
+    <returncode>{{ output.returncode }}</returncode>
+    {% if output.output | length < 10000 -%}
+    <output>
+    {{ output.output -}}
+    </output>
+    {%- else -%}
+    <warning>Output was too long and has been elided.</warning>
+    <output_head>
+    {{ output.output[:5000] }}
+    </output_head>
+    <elided_chars>{{ output.output | length - 10000 }}</elided_chars>
+    <output_tail>
+    {{ output.output[-5000:] }}
+    </output_tail>
+    {%- endif %}
+  format_error_template: |
+    Tool call error:
+
+    <error>
+    {{ error }}
+    </error>
+
+    Every response must use the bash tool at least once. To finish, run
+    `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as its own command.
+  model_kwargs:
+    drop_params: true
+    parallel_tool_calls: true
