@@ -4,13 +4,14 @@ import concurrent.futures
 import copy
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
 import traceback
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import typer
 from rich.live import Live
@@ -98,6 +99,67 @@ def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
         temp_dest.replace(dest)
     finally:
         temp_dest.unlink(missing_ok=True)
+
+
+def validate_submission_archive(source: Path) -> None:
+    """Reject archives that can escape the workspace or replace its reference executable."""
+    with tarfile.open(source, "r:gz") as archive:
+        for member in archive.getmembers():
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"Unsafe submission archive path: {member.name}")
+            parts = tuple(part for part in path.parts if part != ".")
+            if parts and parts[0] == "executable":
+                raise ValueError("Submission archive must not contain the root executable")
+
+
+def restore_submission(env, source: Path, *, dest: str = "/workspace") -> None:
+    """Restore a submitted workspace while preserving the clean image's reference executable."""
+    validate_submission_archive(source)
+    container_id = getattr(env, "container_id", None)
+    executable = getattr(getattr(env, "config", None), "executable", None)
+    if container_id and executable:
+        container_archive = "/tmp/_resume_submission.tar.gz"
+        container_workspace = "/tmp/_resume_workspace"
+        subprocess.run(
+            [executable, "cp", str(source.resolve()), f"{container_id}:{container_archive}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = env.execute(
+            {
+                "command": (
+                    f"test -e {dest}/executable && "
+                    f"rm -rf {container_workspace} && mkdir {container_workspace} && "
+                    f"tar -xzf {container_archive} -C {container_workspace} && "
+                    f"find {dest} -mindepth 1 -maxdepth 1 ! -name executable -exec rm -rf -- {{}} + && "
+                    f"cp -a {container_workspace}/. {dest}/ && "
+                    f"rm -rf {container_workspace} {container_archive}"
+                )
+            }
+        )
+        if result["returncode"] != 0:
+            raise RuntimeError(f"Failed to restore submission: {result['output']}")
+    elif sandbox_dir := getattr(env, "sandbox_dir", None):
+        workspace = Path(sandbox_dir) / dest.lstrip("/")
+        if not (workspace / "executable").exists():
+            raise RuntimeError(f"Clean ProgramBench workspace has no reference executable at {dest}/executable")
+        with tempfile.TemporaryDirectory(prefix=".resume-workspace.", dir=sandbox_dir) as temporary:
+            restored = Path(temporary)
+            subprocess.run(
+                ["tar", "-xzf", str(source.resolve()), "-C", str(restored)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for path in workspace.iterdir():
+                if path.name == "executable":
+                    continue
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+            shutil.copytree(restored, workspace, dirs_exist_ok=True, symlinks=True)
+    else:
+        raise RuntimeError("restore_submission requires a Docker container_id or Singularity sandbox_dir")
 
 
 def image_for_environment(instance: dict, environment_config: dict) -> str:

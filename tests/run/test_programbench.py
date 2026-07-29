@@ -11,6 +11,7 @@ actually ships — they're skipped via ``pytest.importorskip`` when not availabl
 import json
 import subprocess
 import tarfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,7 +31,9 @@ from minisweagent.run.benchmarks.programbench import (
     get_programbench_agent_class,
     image_for_environment,
     main,
+    restore_submission,
     validate_generation_artifacts,
+    validate_submission_archive,
 )
 
 # Lightweight image used for the real-docker tests. Already cached on machines
@@ -138,6 +141,86 @@ def test_copy_submission_rejects_unknown_env(tmp_path):
     env = MagicMock(spec=["execute"])
     with pytest.raises(RuntimeError, match="container_id or Singularity sandbox_dir"):
         copy_submission(env, tmp_path / "submission.tar.gz")
+
+
+def test_restore_submission_to_singularity_preserves_only_reference_executable(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    workspace = sandbox / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "executable").write_text("pristine reference")
+    (workspace / "stale.txt").write_text("clean-image file")
+    submitted = tmp_path / "submitted"
+    (submitted / "target" / "release").mkdir(parents=True)
+    (submitted / "compile.sh").write_text("#!/bin/sh\n")
+    (submitted / "target" / "release" / "executable").write_text("candidate")
+    (submitted / "link").symlink_to("compile.sh")
+    archive_path = tmp_path / "submission.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for path in submitted.iterdir():
+            archive.add(path, arcname=f"./{path.name}", recursive=True)
+
+    restore_submission(SimpleNamespace(sandbox_dir=sandbox), archive_path)
+
+    assert (workspace / "executable").read_text() == "pristine reference"
+    assert not (workspace / "stale.txt").exists()
+    assert (workspace / "compile.sh").read_text() == "#!/bin/sh\n"
+    assert (workspace / "target" / "release" / "executable").read_text() == "candidate"
+    assert (workspace / "link").is_symlink()
+
+
+def test_restore_submission_rejects_root_executable_before_mutating_workspace(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    workspace = sandbox / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "executable").write_text("pristine reference")
+    (workspace / "stale.txt").write_text("unchanged")
+    candidate = tmp_path / "executable"
+    candidate.write_text("candidate")
+    archive_path = tmp_path / "submission.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(candidate, arcname="./executable")
+
+    with pytest.raises(ValueError, match="root executable"):
+        restore_submission(SimpleNamespace(sandbox_dir=sandbox), archive_path)
+
+    assert (workspace / "executable").read_text() == "pristine reference"
+    assert (workspace / "stale.txt").read_text() == "unchanged"
+
+
+def test_validate_submission_archive_rejects_parent_traversal(tmp_path):
+    source = tmp_path / "file"
+    source.write_text("unsafe")
+    archive_path = tmp_path / "submission.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(source, arcname="../file")
+
+    with pytest.raises(ValueError, match="Unsafe submission archive path"):
+        validate_submission_archive(archive_path)
+
+
+@pytest.mark.slow
+def test_restore_submission_to_real_container(tmp_path, docker_env):
+    docker_env.execute(
+        {
+            "command": (
+                "mkdir -p /workspace && printf pristine > /workspace/executable && "
+                "printf stale > /workspace/stale.txt"
+            )
+        }
+    )
+    submitted = tmp_path / "submitted"
+    submitted.mkdir()
+    (submitted / "compile.sh").write_text("#!/bin/sh\n")
+    archive_path = tmp_path / "submission.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(submitted / "compile.sh", arcname="./compile.sh")
+
+    restore_submission(docker_env, archive_path)
+
+    assert docker_env.execute({"command": "cat /workspace/executable"})["output"] == "pristine"
+    assert docker_env.execute({"command": "test ! -e /workspace/stale.txt && cat /workspace/compile.sh"})[
+        "output"
+    ] == "#!/bin/sh\n"
 
 
 def test_image_for_environment_uses_runtime_specific_reference():
@@ -253,6 +336,7 @@ def test_kimi_k3_launchers_use_comet_gateway_and_local_credential(script_name, a
     assert "f\"{os.environ['HOSTED_VLLM_API_BASE']}/models\"" in script
     assert 'model.get("id") == "kimi-k3"' in script
     assert "Kimi gateway must expose exactly one kimi-k3 model ID" in script
+    assert 'export HF_MODULES_CACHE="${JOB_TMP_ROOT}/huggingface-modules"' in script
     assert "-c src/minisweagent/config/benchmarks/programbench_kimi_k3.yaml" in script
     assert '--model "${KIMI_MODEL}"' in script
     assert "ck_" not in script

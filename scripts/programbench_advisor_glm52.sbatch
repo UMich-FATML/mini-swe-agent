@@ -33,6 +33,7 @@ case "${TASK_INDEX}" in
 esac
 
 RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_with_advisor_results_glm52}"
+RESUME_DIR="${PROGRAMBENCH_RESUME_DIR:-${ADVISOR_ROOT}/programbench_results_glm52}"
 JOB_KEY="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:?SLURM_JOB_ID is required}}_${TASK_INDEX}"
 JOB_TMP_ROOT="${SLURM_TMPDIR:-${ADVISOR_ROOT}/.programbench-advisor-cache/tmp/${JOB_KEY}}"
 mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
@@ -68,6 +69,7 @@ pixi run --as-is mini-extra programbench-with-advisor \
     -c src/minisweagent/config/benchmarks/programbench_glm52.yaml \
     --environment-class singularity \
     --slice "${SLICE}" \
+    --resume-from "${RESUME_DIR}" \
     --workers 1 \
     --output "${RUN_DIR}"
 

@@ -1,8 +1,10 @@
 import json
+import tarfile
 
 import pytest
 from typer.testing import CliRunner
 
+from minisweagent import package_dir
 from minisweagent.agents.default import DefaultAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.models.test_models import DeterministicToolcallModel, make_toolcall_output
@@ -10,10 +12,14 @@ from minisweagent.run.benchmarks.programbench_with_advisor import (
     advisor_decision,
     app,
     classify_evaluation,
+    copy_resume_attempt,
     evaluation_command,
+    process_instance,
     rewind_trajectory,
     snapshot_attempt,
+    validate_resume_artifacts,
 )
+from minisweagent.run.benchmarks.utils.batch_progress import RunBatchProgressManager
 
 
 class RecordingToolcallModel(DeterministicToolcallModel):
@@ -30,6 +36,45 @@ def write_evaluation(path, *, test_results, **kwargs):
     from programbench.eval.eval import EvaluationResult
 
     path.write_text(EvaluationResult(test_results=test_results, **kwargs).model_dump_json(indent=2))
+
+
+def write_saved_attempt(root, instance_id, *, evaluation=True):
+    from programbench.eval.eval import TestResult
+
+    instance_dir = root / instance_id
+    instance_dir.mkdir(parents=True)
+    trajectory_path = instance_dir / f"{instance_id}.traj.json"
+    trajectory_path.write_text(
+        json.dumps(
+            {
+                "info": {
+                    "model_stats": {"instance_cost": 1.25, "api_calls": 4},
+                    "exit_status": "Submitted",
+                    "submission": "done",
+                },
+                "messages": [
+                    {"role": "system", "content": "system"},
+                    {"role": "user", "content": "task"},
+                    {"role": "assistant", "content": "done", "extra": {"cost": 0.4}},
+                    {"role": "exit", "extra": {"exit_status": "Submitted"}},
+                ],
+                "trajectory_format": "mini-swe-agent-1.1",
+                "instance_id": instance_id,
+            }
+        )
+    )
+    source = root / "source"
+    source.mkdir(exist_ok=True)
+    (source / "compile.sh").write_text("#!/bin/sh\n")
+    with tarfile.open(instance_dir / "submission.tar.gz", "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+    if evaluation:
+        write_evaluation(
+            instance_dir / f"{instance_id}.eval.json",
+            test_results=[TestResult(name="passing", branch="main", status="passed", extra={})],
+            test_branches=["main"],
+        )
+    return instance_dir
 
 
 def test_rewind_trajectory_seeds_partial_assistant_and_resumes(tmp_path):
@@ -126,6 +171,33 @@ def test_rewind_trajectory_seeds_partial_assistant_and_resumes(tmp_path):
     assert model.query_kwargs == [{"add_generation_prompt": False}, {}]
     assert agent.messages[2]["reasoning_content"].startswith("Let me perform a few final checks")
     assert agent.messages[2]["content"] == "checked"
+
+
+def test_rewind_restored_trajectory_explains_pristine_reference_executable(tmp_path):
+    trajectory_path = tmp_path / "instance.traj.json"
+    trajectory_path.write_text(
+        json.dumps(
+            {
+                "info": {
+                    "model_stats": {"instance_cost": 1.0, "api_calls": 1},
+                    "exit_status": "Submitted",
+                    "submission": "done",
+                },
+                "messages": [
+                    {"role": "assistant", "content": "done", "extra": {"cost": 0.25}},
+                    {"role": "exit", "extra": {"exit_status": "Submitted"}},
+                ],
+            }
+        )
+    )
+
+    rewind_trajectory(trajectory_path, ["fix the parser"], restored_workspace=True)
+
+    reasoning = json.loads(trajectory_path.read_text())["messages"][-1]["reasoning_content"]
+    assert "restored from a saved ProgramBench submission" in reasoning
+    assert "./executable is the pristine reference executable" in reasoning
+    assert "preserve a copy before running ./compile.sh" in reasoning
+    assert reasoning.endswith("1. fix the parser")
 
 
 def test_rewind_trajectory_preserves_invalid_file(tmp_path):
@@ -294,9 +366,104 @@ def test_snapshot_attempt_does_not_copy_stale_artifacts_after_export_failure(tmp
     assert not (attempt_dir / "submission.tar.gz").exists()
 
 
-def test_advisor_cli_does_not_expose_resume_or_redo():
+def test_copy_resume_attempt_requires_artifacts_and_leaves_source_immutable(tmp_path):
+    instance_id = "owner__name.commit"
+    source_root = tmp_path / "source-results"
+    source_dir = write_saved_attempt(source_root, instance_id, evaluation=False)
+    source_contents = {path.name: path.read_bytes() for path in source_dir.iterdir()}
+    destination = tmp_path / "advisor-results" / instance_id
+    destination.mkdir(parents=True)
+
+    assert copy_resume_attempt(source_root, destination, instance_id) == ("Submitted", False)
+    assert (destination / f"{instance_id}.traj.json").is_file()
+    assert (destination / "submission.tar.gz").is_file()
+    assert not (destination / f"{instance_id}.eval.json").exists()
+    assert {path.name: path.read_bytes() for path in source_dir.iterdir()} == source_contents
+
+    with pytest.raises(RuntimeError, match="missing__instance"):
+        validate_resume_artifacts(source_root, "missing__instance")
+
+
+def test_seeded_passing_attempt_skips_model_and_environment_creation(tmp_path):
+    instance_id = "owner__name.commit"
+    source_root = tmp_path / "source-results"
+    source_dir = write_saved_attempt(source_root, instance_id)
+    source_contents = {path.name: path.read_bytes() for path in source_dir.iterdir()}
+    output_dir = tmp_path / "advisor-results"
+    status_path = tmp_path / "statuses.yaml"
+
+    process_instance(
+        {"instance_id": instance_id, "image_name": "unused/image"},
+        {"instance_id": instance_id, "branches": {"main": {"ignored": False}}},
+        output_dir,
+        {
+            "agent": {"agent_class": "does-not-exist"},
+            "environment": {"environment_class": "does-not-exist"},
+            "model": {"model_class": "does-not-exist"},
+        },
+        RunBatchProgressManager(1, status_path),
+        source_root,
+    )
+
+    destination = output_dir / instance_id
+    assert (destination / "attempts" / "001" / f"{instance_id}.traj.json").read_bytes() == source_contents[
+        f"{instance_id}.traj.json"
+    ]
+    assert (destination / "attempts" / "001" / "submission.tar.gz").read_bytes() == source_contents[
+        "submission.tar.gz"
+    ]
+    assert "AdvisorPassed" in status_path.read_text()
+    assert {path.name: path.read_bytes() for path in source_dir.iterdir()} == source_contents
+
+
+def test_seeded_malformed_evaluation_is_not_silently_rerun(tmp_path):
+    instance_id = "owner__name.commit"
+    source_root = tmp_path / "source-results"
+    source_dir = write_saved_attempt(source_root, instance_id)
+    evaluation_path = source_dir / f"{instance_id}.eval.json"
+    evaluation_path.write_text("malformed")
+    source_contents = {path.name: path.read_bytes() for path in source_dir.iterdir()}
+    output_dir = tmp_path / "advisor-results"
+    status_path = tmp_path / "statuses.yaml"
+
+    process_instance(
+        {"instance_id": instance_id, "image_name": "unused/image"},
+        {"instance_id": instance_id, "branches": {"main": {"ignored": False}}},
+        output_dir,
+        {
+            "agent": {"agent_class": "does-not-exist"},
+            "environment": {"environment_class": "does-not-exist"},
+            "model": {"model_class": "does-not-exist"},
+        },
+        RunBatchProgressManager(1, status_path),
+        source_root,
+    )
+
+    destination = output_dir / instance_id
+    assert (destination / f"{instance_id}.eval.json").read_text() == "malformed"
+    assert (destination / "attempts" / "001" / f"{instance_id}.eval.json").read_text() == "malformed"
+    assert json.loads((destination / f"{instance_id}.traj.json").read_text())["info"]["evaluation_error"]
+    assert "AdvisorEvaluationInconclusive" in status_path.read_text()
+    assert {path.name: path.read_bytes() for path in source_dir.iterdir()} == source_contents
+
+
+@pytest.mark.parametrize(
+    ("script_name", "default_resume_dir"),
+    [
+        ("programbench_advisor_glm52.sbatch", "programbench_results_glm52"),
+        ("programbench_advisor_kimi_k3.sbatch", "programbench_results_kimi_k3"),
+    ],
+)
+def test_advisor_launchers_resume_from_configurable_generation_results(script_name, default_resume_dir):
+    script = (package_dir.parent.parent / "scripts" / script_name).read_text()
+
+    assert f'PROGRAMBENCH_RESUME_DIR:-${{ADVISOR_ROOT}}/{default_resume_dir}' in script
+    assert '--resume-from "${RESUME_DIR}"' in script
+
+
+def test_advisor_cli_exposes_resume_from_but_not_redo():
     result = CliRunner().invoke(app, ["--help"])
 
     assert result.exit_code == 0
     assert "--redo-existing" not in result.stdout
-    assert "--resume" not in result.stdout
+    assert "--resume-from" in result.stdout

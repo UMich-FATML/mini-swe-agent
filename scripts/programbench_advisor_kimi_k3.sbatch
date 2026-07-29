@@ -68,12 +68,14 @@ PY
 )"
 
 RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_with_advisor_results_kimi_k3}"
+RESUME_DIR="${PROGRAMBENCH_RESUME_DIR:-${ADVISOR_ROOT}/programbench_results_kimi_k3}"
 JOB_KEY="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:?SLURM_JOB_ID is required}}_${TASK_INDEX}"
 JOB_TMP_ROOT="${SLURM_TMPDIR:-${ADVISOR_ROOT}/.programbench-advisor-cache/tmp/${JOB_KEY}}"
 mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
 
 export TMPDIR="${JOB_TMP_ROOT}"
 export HF_HOME="${HF_HOME:-/mnt/weka/home/yuekai.sun/shrd/huggingface}"
+export HF_MODULES_CACHE="${JOB_TMP_ROOT}/huggingface-modules"
 export APPTAINER_CACHEDIR="${ADVISOR_ROOT}/.apptainer/cache"
 export PROGRAMBENCH_APPTAINER_TMPDIR="${JOB_TMP_ROOT}/evaluation"
 export PROGRAMBENCH_APPTAINER_EXECUTABLE="apptainer"
@@ -104,6 +106,7 @@ pixi run --as-is mini-extra programbench-with-advisor \
     --model "${KIMI_MODEL}" \
     --environment-class singularity \
     --slice "${SLICE}" \
+    --resume-from "${RESUME_DIR}" \
     --workers 1 \
     --output "${RUN_DIR}"
 
