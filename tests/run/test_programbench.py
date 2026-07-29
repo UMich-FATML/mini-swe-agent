@@ -242,15 +242,17 @@ def test_programbench_kimi_k3_config_uses_native_tokenizer_protocol():
         ),
     ],
 )
-def test_kimi_k3_launchers_load_gateway_and_credential_at_runtime(script_name, array):
+def test_kimi_k3_launchers_use_comet_gateway_and_local_credential(script_name, array):
     script = (package_dir.parent.parent / "scripts" / script_name).read_text()
 
     assert f"#SBATCH --array={array}" in script
     assert "#SBATCH --partition=main" in script
-    assert "/mnt/weka/shrd/k2pta/comet/gateway.json" in script
+    assert 'export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"' in script
+    assert "COMET_GATEWAY_FILE" not in script
     assert 'dotenv_values(sys.argv[1]).get("COMET_API_KEY")' in script
     assert "f\"{os.environ['HOSTED_VLLM_API_BASE']}/models\"" in script
-    assert "Kimi gateway must expose exactly one model ID" in script
+    assert 'model.get("id") == "kimi-k3"' in script
+    assert "Kimi gateway must expose exactly one kimi-k3 model ID" in script
     assert "-c src/minisweagent/config/benchmarks/programbench_kimi_k3.yaml" in script
     assert '--model "${KIMI_MODEL}"' in script
     assert "ck_" not in script

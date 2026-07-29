@@ -29,22 +29,7 @@ if (( TASK_INDEX < 0 || TASK_INDEX > 200 )); then
     exit 2
 fi
 
-GATEWAY_FILE="${COMET_GATEWAY_FILE:-/mnt/weka/shrd/k2pta/comet/gateway.json}"
-export HOSTED_VLLM_API_BASE="$(
-    pixi run --as-is python - "${GATEWAY_FILE}" <<'PY'
-import json
-import sys
-from pathlib import Path
-from urllib.parse import urlparse
-
-gateway = json.loads(Path(sys.argv[1]).read_text())
-base_url = gateway.get("base_url", "").rstrip("/") if isinstance(gateway, dict) else ""
-parsed = urlparse(base_url)
-if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-    raise SystemExit(f"Invalid base_url in {sys.argv[1]}")
-print(base_url)
-PY
-)"
+export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"
 export HOSTED_VLLM_API_KEY="$(
     pixi run --as-is python - "${ADVISOR_ROOT}/.env" <<'PY'
 import sys
@@ -68,15 +53,14 @@ request = Request(
     headers={"Authorization": f"Bearer {os.environ['HOSTED_VLLM_API_KEY']}"},
 )
 with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
-    models = json.load(response).get("data")
-if (
-    not isinstance(models, list)
-    or len(models) != 1
-    or not isinstance(models[0], dict)
-    or not isinstance(models[0].get("id"), str)
-):
-    raise SystemExit("Kimi gateway must expose exactly one model ID")
-print(f"hosted_vllm/{models[0]['id']}")
+    payload = json.load(response)
+models = payload.get("data") if isinstance(payload, dict) else None
+if not isinstance(models, list):
+    raise SystemExit("Kimi gateway returned an invalid model list")
+matches = [model["id"] for model in models if isinstance(model, dict) and model.get("id") == "kimi-k3"]
+if len(matches) != 1:
+    raise SystemExit("Kimi gateway must expose exactly one kimi-k3 model ID")
+print(f"hosted_vllm/{matches[0]}")
 PY
 )"
 
