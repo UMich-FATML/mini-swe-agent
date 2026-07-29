@@ -66,8 +66,12 @@ def write_saved_attempt(root, instance_id, *, evaluation=True):
     source = root / "source"
     source.mkdir(exist_ok=True)
     (source / "compile.sh").write_text("#!/bin/sh\n")
+    (source / "executable").write_text("saved candidate")
     with tarfile.open(instance_dir / "submission.tar.gz", "w:gz") as archive:
         archive.add(source / "compile.sh", arcname="./compile.sh")
+    with tarfile.open(instance_dir / "workspace.tar.gz", "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+        archive.add(source / "executable", arcname="./executable")
     if evaluation:
         write_evaluation(
             instance_dir / f"{instance_id}.eval.json",
@@ -173,7 +177,7 @@ def test_rewind_trajectory_seeds_partial_assistant_and_resumes(tmp_path):
     assert agent.messages[2]["content"] == "checked"
 
 
-def test_rewind_restored_trajectory_explains_pristine_reference_executable(tmp_path):
+def test_rewind_trajectory_does_not_inject_workspace_commentary(tmp_path):
     trajectory_path = tmp_path / "instance.traj.json"
     trajectory_path.write_text(
         json.dumps(
@@ -191,13 +195,12 @@ def test_rewind_restored_trajectory_explains_pristine_reference_executable(tmp_p
         )
     )
 
-    rewind_trajectory(trajectory_path, ["fix the parser"], restored_workspace=True)
+    rewind_trajectory(trajectory_path, ["fix the parser"])
 
     reasoning = json.loads(trajectory_path.read_text())["messages"][-1]["reasoning_content"]
-    assert "restored from a saved ProgramBench submission" in reasoning
-    assert "./executable is the pristine reference executable" in reasoning
-    assert "preserve a copy before running ./compile.sh" in reasoning
-    assert reasoning.endswith("1. fix the parser")
+    assert reasoning == (
+        "Let me perform a few final checks to make sure everything is in order:\n1. fix the parser"
+    )
 
 
 def test_rewind_trajectory_preserves_invalid_file(tmp_path):
@@ -335,6 +338,7 @@ def test_snapshot_attempt_keeps_four_immutable_bundles(tmp_path):
         (instance_dir / f"{instance_id}.traj.json").write_text(f"trajectory {attempt}")
         (instance_dir / f"{instance_id}.eval.json").write_text(f"evaluation {attempt}")
         (instance_dir / "submission.tar.gz").write_text(f"submission {attempt}")
+        (instance_dir / "workspace.tar.gz").write_text(f"workspace {attempt}")
         snapshot_attempt(instance_dir, instance_id, attempt)
 
     for attempt in range(1, 5):
@@ -342,6 +346,7 @@ def test_snapshot_attempt_keeps_four_immutable_bundles(tmp_path):
         assert (attempt_dir / f"{instance_id}.traj.json").read_text() == f"trajectory {attempt}"
         assert (attempt_dir / f"{instance_id}.eval.json").read_text() == f"evaluation {attempt}"
         assert (attempt_dir / "submission.tar.gz").read_text() == f"submission {attempt}"
+        assert (attempt_dir / "workspace.tar.gz").read_text() == f"workspace {attempt}"
     assert (instance_dir / f"{instance_id}.traj.json").read_text() == "trajectory 4"
 
 
@@ -352,18 +357,21 @@ def test_snapshot_attempt_does_not_copy_stale_artifacts_after_export_failure(tmp
     (instance_dir / f"{instance_id}.traj.json").write_text("new trajectory")
     (instance_dir / f"{instance_id}.eval.json").write_text("old evaluation")
     (instance_dir / "submission.tar.gz").write_text("old submission")
+    (instance_dir / "workspace.tar.gz").write_text("old workspace")
 
     attempt_dir = snapshot_attempt(
         instance_dir,
         instance_id,
         2,
         include_submission=False,
+        include_workspace=False,
         include_evaluation=False,
     )
 
     assert (attempt_dir / f"{instance_id}.traj.json").read_text() == "new trajectory"
     assert not (attempt_dir / f"{instance_id}.eval.json").exists()
     assert not (attempt_dir / "submission.tar.gz").exists()
+    assert not (attempt_dir / "workspace.tar.gz").exists()
 
 
 def test_copy_resume_attempt_requires_artifacts_and_leaves_source_immutable(tmp_path):
@@ -377,11 +385,16 @@ def test_copy_resume_attempt_requires_artifacts_and_leaves_source_immutable(tmp_
     assert copy_resume_attempt(source_root, destination, instance_id) == ("Submitted", False)
     assert (destination / f"{instance_id}.traj.json").is_file()
     assert (destination / "submission.tar.gz").is_file()
+    assert (destination / "workspace.tar.gz").is_file()
     assert not (destination / f"{instance_id}.eval.json").exists()
     assert {path.name: path.read_bytes() for path in source_dir.iterdir()} == source_contents
 
     with pytest.raises(RuntimeError, match="missing__instance"):
         validate_resume_artifacts(source_root, "missing__instance")
+
+    (source_dir / "workspace.tar.gz").unlink()
+    with pytest.raises(RuntimeError, match="workspace"):
+        validate_resume_artifacts(source_root, instance_id)
 
 
 def test_seeded_passing_attempt_skips_model_and_environment_creation(tmp_path):
@@ -411,6 +424,9 @@ def test_seeded_passing_attempt_skips_model_and_environment_creation(tmp_path):
     ]
     assert (destination / "attempts" / "001" / "submission.tar.gz").read_bytes() == source_contents[
         "submission.tar.gz"
+    ]
+    assert (destination / "attempts" / "001" / "workspace.tar.gz").read_bytes() == source_contents[
+        "workspace.tar.gz"
     ]
     assert "AdvisorPassed" in status_path.read_text()
     assert {path.name: path.read_bytes() for path in source_dir.iterdir()} == source_contents
@@ -459,6 +475,24 @@ def test_advisor_launchers_resume_from_configurable_generation_results(script_na
 
     assert f'PROGRAMBENCH_RESUME_DIR:-${{ADVISOR_ROOT}}/{default_resume_dir}' in script
     assert '--resume-from "${RESUME_DIR}"' in script
+    assert '"${ATTEMPT_DIR}/workspace.tar.gz"' in script
+
+
+@pytest.mark.parametrize(
+    ("script_name", "workspace_path"),
+    [
+        ("programbench_glm52.sbatch", "${RUN_DIR}/${INSTANCE_ID}/workspace.tar.gz"),
+        ("programbench_kimi_k3.sbatch", "${RUN_DIR}/${INSTANCE_ID}/workspace.tar.gz"),
+        ("programbench_advisor_glm52.sbatch", "${INSTANCE_DIR}/workspace.tar.gz"),
+        ("programbench_advisor_kimi_k3.sbatch", "${INSTANCE_DIR}/workspace.tar.gz"),
+    ],
+)
+def test_programbench_launchers_validate_workspace_archive(script_name, workspace_path):
+    script = (package_dir.parent.parent / "scripts" / script_name).read_text()
+
+    assert f'WORKSPACE="{workspace_path}"' in script
+    assert "validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))" in script
+    assert '"${TRAJECTORY}" "${SUBMISSION}" "${WORKSPACE}"' in script
 
 
 def test_advisor_cli_exposes_resume_from_but_not_redo():

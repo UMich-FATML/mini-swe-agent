@@ -28,12 +28,14 @@ from minisweagent.exceptions import Submitted
 from minisweagent.run.benchmarks.programbench import (
     ProgramBenchAgent,
     copy_submission,
+    copy_workspace,
     get_programbench_agent_class,
     image_for_environment,
     main,
-    restore_submission,
+    restore_workspace,
     validate_generation_artifacts,
     validate_submission_archive,
+    validate_workspace_archive,
 )
 
 # Lightweight image used for the real-docker tests. Already cached on machines
@@ -117,6 +119,26 @@ def test_copy_submission_from_singularity_sandbox(tmp_path):
         assert "./executable" not in tf.getnames()
 
 
+def test_copy_workspace_from_singularity_sandbox_includes_root_executable(tmp_path):
+    sandbox = tmp_path / "sandbox"
+    workspace = sandbox / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / ".state").write_text("hidden")
+    (workspace / "executable").write_text("candidate")
+    (workspace / "executable").chmod(0o755)
+    (workspace / "link").symlink_to("executable")
+
+    dest = tmp_path / "workspace.tar.gz"
+    copy_workspace(SimpleNamespace(sandbox_dir=sandbox), dest)
+
+    with tarfile.open(dest, "r:gz") as archive:
+        assert archive.extractfile("./.state").read() == b"hidden"  # type: ignore[union-attr]
+        assert archive.extractfile("./executable").read() == b"candidate"  # type: ignore[union-attr]
+        assert archive.getmember("./executable").mode == 0o755
+        assert archive.getmember("./link").issym()
+        assert archive.getmember("./link").linkname == "executable"
+
+
 def test_copy_submission_failure_preserves_existing_archive(tmp_path):
     sandbox = tmp_path / "sandbox"
     (sandbox / "workspace").mkdir(parents=True)
@@ -143,63 +165,60 @@ def test_copy_submission_rejects_unknown_env(tmp_path):
         copy_submission(env, tmp_path / "submission.tar.gz")
 
 
-def test_restore_submission_to_singularity_preserves_only_reference_executable(tmp_path):
+def test_restore_workspace_to_singularity_replaces_clean_workspace(tmp_path):
     sandbox = tmp_path / "sandbox"
     workspace = sandbox / "workspace"
     workspace.mkdir(parents=True)
     (workspace / "executable").write_text("pristine reference")
     (workspace / "stale.txt").write_text("clean-image file")
-    submitted = tmp_path / "submitted"
-    (submitted / "target" / "release").mkdir(parents=True)
-    (submitted / "compile.sh").write_text("#!/bin/sh\n")
-    (submitted / "target" / "release" / "executable").write_text("candidate")
-    (submitted / "link").symlink_to("compile.sh")
-    archive_path = tmp_path / "submission.tar.gz"
+    saved = tmp_path / "saved"
+    (saved / "target" / "release").mkdir(parents=True)
+    (saved / "compile.sh").write_text("#!/bin/sh\n")
+    (saved / "executable").write_text("candidate")
+    (saved / "executable").chmod(0o755)
+    (saved / "target" / "release" / "executable").write_text("candidate build output")
+    (saved / "link").symlink_to("executable")
+    archive_path = tmp_path / "workspace.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
-        for path in submitted.iterdir():
+        for path in saved.iterdir():
             archive.add(path, arcname=f"./{path.name}", recursive=True)
 
-    restore_submission(SimpleNamespace(sandbox_dir=sandbox), archive_path)
+    restore_workspace(SimpleNamespace(sandbox_dir=sandbox), archive_path)
 
-    assert (workspace / "executable").read_text() == "pristine reference"
+    assert (workspace / "executable").read_text() == "candidate"
+    assert (workspace / "executable").stat().st_mode & 0o777 == 0o755
     assert not (workspace / "stale.txt").exists()
     assert (workspace / "compile.sh").read_text() == "#!/bin/sh\n"
-    assert (workspace / "target" / "release" / "executable").read_text() == "candidate"
+    assert (workspace / "target" / "release" / "executable").read_text() == "candidate build output"
     assert (workspace / "link").is_symlink()
+    assert (workspace / "link").readlink().as_posix() == "executable"
 
 
-def test_restore_submission_rejects_root_executable_before_mutating_workspace(tmp_path):
-    sandbox = tmp_path / "sandbox"
-    workspace = sandbox / "workspace"
-    workspace.mkdir(parents=True)
-    (workspace / "executable").write_text("pristine reference")
-    (workspace / "stale.txt").write_text("unchanged")
+def test_submission_rejects_but_workspace_allows_root_executable(tmp_path):
     candidate = tmp_path / "executable"
     candidate.write_text("candidate")
-    archive_path = tmp_path / "submission.tar.gz"
+    archive_path = tmp_path / "archive.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
         archive.add(candidate, arcname="./executable")
 
     with pytest.raises(ValueError, match="root executable"):
-        restore_submission(SimpleNamespace(sandbox_dir=sandbox), archive_path)
-
-    assert (workspace / "executable").read_text() == "pristine reference"
-    assert (workspace / "stale.txt").read_text() == "unchanged"
+        validate_submission_archive(archive_path)
+    validate_workspace_archive(archive_path)
 
 
-def test_validate_submission_archive_rejects_parent_traversal(tmp_path):
+def test_validate_workspace_archive_rejects_parent_traversal(tmp_path):
     source = tmp_path / "file"
     source.write_text("unsafe")
-    archive_path = tmp_path / "submission.tar.gz"
+    archive_path = tmp_path / "workspace.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
         archive.add(source, arcname="../file")
 
-    with pytest.raises(ValueError, match="Unsafe submission archive path"):
-        validate_submission_archive(archive_path)
+    with pytest.raises(ValueError, match="Unsafe workspace archive path"):
+        validate_workspace_archive(archive_path)
 
 
 @pytest.mark.slow
-def test_restore_submission_to_real_container(tmp_path, docker_env):
+def test_restore_workspace_to_real_container(tmp_path, docker_env):
     docker_env.execute(
         {
             "command": (
@@ -208,16 +227,18 @@ def test_restore_submission_to_real_container(tmp_path, docker_env):
             )
         }
     )
-    submitted = tmp_path / "submitted"
-    submitted.mkdir()
-    (submitted / "compile.sh").write_text("#!/bin/sh\n")
-    archive_path = tmp_path / "submission.tar.gz"
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    (saved / "compile.sh").write_text("#!/bin/sh\n")
+    (saved / "executable").write_text("candidate")
+    archive_path = tmp_path / "workspace.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
-        archive.add(submitted / "compile.sh", arcname="./compile.sh")
+        archive.add(saved / "compile.sh", arcname="./compile.sh")
+        archive.add(saved / "executable", arcname="./executable")
 
-    restore_submission(docker_env, archive_path)
+    restore_workspace(docker_env, archive_path)
 
-    assert docker_env.execute({"command": "cat /workspace/executable"})["output"] == "pristine"
+    assert docker_env.execute({"command": "cat /workspace/executable"})["output"] == "candidate"
     assert docker_env.execute({"command": "test ! -e /workspace/stale.txt && cat /workspace/compile.sh"})[
         "output"
     ] == "#!/bin/sh\n"
@@ -236,20 +257,25 @@ def test_image_for_environment_uses_runtime_specific_reference():
 def test_validate_generation_artifacts(tmp_path):
     trajectory = tmp_path / "instance.traj.json"
     submission = tmp_path / "submission.tar.gz"
+    workspace = tmp_path / "workspace.tar.gz"
     trajectory.write_text(json.dumps({"info": {"exit_status": "Submitted"}}))
     source = tmp_path / "source"
     source.mkdir()
     (source / "compile.sh").write_text("#!/bin/sh\n")
+    (source / "executable").write_text("candidate")
     with tarfile.open(submission, "w:gz") as archive:
         archive.add(source / "compile.sh", arcname="./compile.sh")
+    with tarfile.open(workspace, "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+        archive.add(source / "executable", arcname="./executable")
 
-    validate_generation_artifacts(trajectory, submission)
+    validate_generation_artifacts(trajectory, submission, workspace)
 
     trajectory.write_text(
         json.dumps({"info": {"exit_status": "UndefinedError", "exception_str": "'system' is undefined"}})
     )
     with pytest.raises(RuntimeError, match="Generation harness failed"):
-        validate_generation_artifacts(trajectory, submission)
+        validate_generation_artifacts(trajectory, submission, workspace)
 
 
 # ---------------------------------------------------------------------------
@@ -451,11 +477,16 @@ def test_programbench_end_to_end_real_docker(real_programbench_first_instance, t
 
     iid = instance["instance_id"]
     submission = tmp_path / iid / "submission.tar.gz"
+    workspace = tmp_path / iid / "workspace.tar.gz"
     traj = tmp_path / iid / f"{iid}.traj.json"
 
     assert submission.exists() and submission.stat().st_size > 0
     with tarfile.open(submission, "r:gz") as tf:
         assert tf.getnames(), "submission tarball should not be empty"
+        assert "./executable" not in tf.getnames()
+    assert workspace.exists() and workspace.stat().st_size > 0
+    with tarfile.open(workspace, "r:gz") as tf:
+        assert "./executable" in tf.getnames()
 
     assert traj.exists()
     data = json.loads(traj.read_text())
@@ -465,11 +496,22 @@ def test_programbench_end_to_end_real_docker(real_programbench_first_instance, t
 
 @pytest.mark.slow
 def test_programbench_skip_existing_real_docker(real_programbench_first_instance, tmp_path, container_executable):
-    """Pre-existing ``submission.tar.gz`` should make ``main()`` skip the instance."""
+    """A complete generation bundle should make ``main()`` skip the instance."""
     instance = real_programbench_first_instance
     iid = instance["instance_id"]
-    (tmp_path / iid).mkdir(parents=True)
-    (tmp_path / iid / "submission.tar.gz").write_bytes(b"pre-existing")
+    instance_dir = tmp_path / iid
+    instance_dir.mkdir(parents=True)
+    (instance_dir / f"{iid}.traj.json").write_text(json.dumps({"info": {"exit_status": "Submitted"}}))
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "compile.sh").write_text("#!/bin/sh\n")
+    (source / "executable").write_text("candidate")
+    with tarfile.open(instance_dir / "submission.tar.gz", "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+    with tarfile.open(instance_dir / "workspace.tar.gz", "w:gz") as archive:
+        archive.add(source / "compile.sh", arcname="./compile.sh")
+        archive.add(source / "executable", arcname="./executable")
+    artifacts = {path.name: path.read_bytes() for path in instance_dir.iterdir()}
 
     with (
         patch("minisweagent.run.benchmarks.programbench.get_model") as mock_get_model,
@@ -491,4 +533,4 @@ def test_programbench_skip_existing_real_docker(real_programbench_first_instance
 
     mock_get_model.assert_not_called()
     mock_get_env.assert_not_called()
-    assert (tmp_path / iid / "submission.tar.gz").read_bytes() == b"pre-existing"
+    assert {path.name: path.read_bytes() for path in instance_dir.iterdir()} == artifacts

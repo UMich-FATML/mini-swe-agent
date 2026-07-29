@@ -24,11 +24,11 @@ from minisweagent.models import get_model
 from minisweagent.run.benchmarks.programbench import (
     DEFAULT_CONFIG_FILE,
     copy_submission,
+    copy_workspace,
     get_programbench_agent_class,
     image_for_environment,
-    restore_submission,
+    restore_workspace,
     validate_generation_artifacts,
-    validate_submission_archive,
 )
 from minisweagent.run.benchmarks.utils.batch_progress import RunBatchProgressManager
 from minisweagent.utils.log import add_file_handler, logger
@@ -56,7 +56,7 @@ def _write_json_atomic(path: Path, data: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def rewind_trajectory(trajectory_path: Path, hints: list[str], *, restored_workspace: bool = False) -> None:
+def rewind_trajectory(trajectory_path: Path, hints: list[str]) -> None:
     """Replace a submitted assistant turn with a partial reasoning turn."""
     if not hints:
         raise ValueError("Cannot rewind a trajectory without hints")
@@ -93,15 +93,6 @@ def rewind_trajectory(trajectory_path: Path, hints: list[str], *, restored_works
         {
             "role": "assistant",
             "reasoning_content": (
-                (
-                    "This workspace was restored from a saved ProgramBench submission. "
-                    "./executable is the pristine reference executable, not the previously built candidate. "
-                    "I should preserve a copy before running ./compile.sh if I need further comparisons.\n\n"
-                )
-                if restored_workspace
-                else ""
-            )
-            + (
                 "Let me perform a few final checks to make sure everything is in order:\n"
                 + "\n".join(f"{i}. {hint}" for i, hint in enumerate(hints[:3], 1))
             ),
@@ -206,6 +197,7 @@ def snapshot_attempt(
     attempt: int,
     *,
     include_submission: bool = True,
+    include_workspace: bool = True,
     include_evaluation: bool = True,
 ) -> Path:
     attempt_dir = instance_dir / "attempts" / f"{attempt:03d}"
@@ -213,6 +205,8 @@ def snapshot_attempt(
     sources = [instance_dir / f"{instance_id}.traj.json"]
     if include_submission:
         sources.append(instance_dir / "submission.tar.gz")
+    if include_workspace:
+        sources.append(instance_dir / "workspace.tar.gz")
     if include_evaluation:
         sources.append(instance_dir / f"{instance_id}.eval.json")
     for source in sources:
@@ -221,14 +215,14 @@ def snapshot_attempt(
     return attempt_dir
 
 
-def validate_resume_artifacts(resume_from: Path, instance_id: str) -> tuple[Path, Path, Path]:
+def validate_resume_artifacts(resume_from: Path, instance_id: str) -> tuple[Path, Path, Path, Path]:
     source_dir = resume_from / instance_id
     trajectory_path = source_dir / f"{instance_id}.traj.json"
     submission_path = source_dir / "submission.tar.gz"
+    workspace_path = source_dir / "workspace.tar.gz"
     evaluation_path = source_dir / f"{instance_id}.eval.json"
     try:
-        validate_generation_artifacts(trajectory_path, submission_path)
-        validate_submission_archive(submission_path)
+        validate_generation_artifacts(trajectory_path, submission_path, workspace_path)
     except Exception as e:
         raise RuntimeError(f"Invalid resume artifacts for {instance_id} in {source_dir}: {e}") from e
     trajectory = json.loads(trajectory_path.read_text())
@@ -236,15 +230,18 @@ def validate_resume_artifacts(resume_from: Path, instance_id: str) -> tuple[Path
         raise RuntimeError(
             f"Invalid resume artifacts for {instance_id}: trajectory belongs to {trajectory['instance_id']}"
         )
-    return trajectory_path, submission_path, evaluation_path
+    return trajectory_path, submission_path, workspace_path, evaluation_path
 
 
 def copy_resume_attempt(resume_from: Path, instance_dir: Path, instance_id: str) -> tuple[str | None, bool]:
-    trajectory_path, submission_path, evaluation_path = validate_resume_artifacts(resume_from, instance_id)
+    trajectory_path, submission_path, workspace_path, evaluation_path = validate_resume_artifacts(
+        resume_from, instance_id
+    )
     if trajectory_path.parent.resolve() == instance_dir.resolve():
         raise ValueError("Resume source and output directories must differ")
     shutil.copy2(trajectory_path, instance_dir / trajectory_path.name)
     shutil.copy2(submission_path, instance_dir / submission_path.name)
+    shutil.copy2(workspace_path, instance_dir / workspace_path.name)
     if evaluation_path.is_file():
         shutil.copy2(evaluation_path, instance_dir / evaluation_path.name)
     return json.loads(trajectory_path.read_text()).get("info", {}).get("exit_status"), evaluation_path.is_file()
@@ -269,8 +266,13 @@ def process_instance(
     instance_dir = output_dir / instance_id
     instance_dir.mkdir(parents=True, exist_ok=True)
     trajectory_path = instance_dir / f"{instance_id}.traj.json"
-    trajectory_path.unlink(missing_ok=True)
-    (instance_dir / f"{instance_id}.eval.json").unlink(missing_ok=True)
+    for path in (
+        trajectory_path,
+        instance_dir / f"{instance_id}.eval.json",
+        instance_dir / "submission.tar.gz",
+        instance_dir / "workspace.tar.gz",
+    ):
+        path.unlink(missing_ok=True)
     if (attempts_dir := instance_dir / "attempts").exists():
         shutil.rmtree(attempts_dir)
 
@@ -319,7 +321,7 @@ def process_instance(
             if decision != "resume":
                 batch_status = decision
                 return
-            rewind_trajectory(trajectory_path, hints, restored_workspace=True)
+            rewind_trajectory(trajectory_path, hints)
             start_attempt = 2
 
         progress_manager.update_instance_status(instance_id, "Starting environment")
@@ -328,7 +330,7 @@ def process_instance(
         environment = get_environment(environment_config, default_type="docker")
         if resume_from:
             progress_manager.update_instance_status(instance_id, "Restoring saved workspace")
-            restore_submission(environment, instance_dir / "submission.tar.gz")
+            restore_workspace(environment, instance_dir / "workspace.tar.gz")
         environment.execute(
             {"command": 'git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me"'}
         )
@@ -359,6 +361,8 @@ def process_instance(
                 {"info": {"exit_status": exit_status, **attempt_info}, "instance_id": instance_id},
             )
             (instance_dir / f"{instance_id}.eval.json").unlink(missing_ok=True)
+            (instance_dir / "submission.tar.gz").unlink(missing_ok=True)
+            (instance_dir / "workspace.tar.gz").unlink(missing_ok=True)
             try:
                 progress_manager.update_instance_status(instance_id, f"Exporting attempt {attempt}")
                 copy_submission(agent.env, instance_dir / "submission.tar.gz")
@@ -374,9 +378,28 @@ def process_instance(
                     instance_id,
                     attempt,
                     include_submission=False,
+                    include_workspace=False,
                     include_evaluation=False,
                 )
                 batch_status = "SubmissionCopyError"
+                break
+            try:
+                copy_workspace(agent.env, instance_dir / "workspace.tar.gz")
+            except Exception as e:
+                logger.error(f"Failed to copy workspace for {instance_id}: {e}", exc_info=True)
+                attempt_info["workspace_copy_error"] = str(e)
+                agent.save(
+                    trajectory_path,
+                    {"info": {"exit_status": exit_status, **attempt_info}, "instance_id": instance_id},
+                )
+                snapshot_attempt(
+                    instance_dir,
+                    instance_id,
+                    attempt,
+                    include_workspace=False,
+                    include_evaluation=False,
+                )
+                batch_status = "WorkspaceCopyError"
                 break
 
             try:
@@ -442,7 +465,7 @@ def main(
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex", rich_help_panel="Data selection"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances", rich_help_panel="Data selection"),
     output: str = typer.Option("", "-o", "--output", help="Output directory", rich_help_panel="Basic"),
-    resume_from: str = typer.Option("", "--resume-from", help="Use saved trajectories and submissions as attempt 1", rich_help_panel="Basic"),
+    resume_from: str = typer.Option("", "--resume-from", help="Use saved trajectories, submissions, and workspaces as attempt 1", rich_help_panel="Basic"),
     workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing", rich_help_panel="Basic"),
     model: str | None = typer.Option(None, "-m", "--model", help="Model to use", rich_help_panel="Basic"),
     model_class: str | None = typer.Option(None, "--model-class", help="Model class to use", rich_help_panel="Advanced"),
@@ -471,7 +494,14 @@ def main(
     existing = {
         instance["instance_id"]
         for instance in instances
-        if (output_path / instance["instance_id"] / "submission.tar.gz").exists()
+        if all(
+            (output_path / instance["instance_id"] / filename).exists()
+            for filename in (
+                f"{instance['instance_id']}.traj.json",
+                "submission.tar.gz",
+                "workspace.tar.gz",
+            )
+        )
     }
     if existing:
         logger.info(f"Skipping {len(existing)} existing instances")

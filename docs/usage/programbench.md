@@ -68,26 +68,29 @@ mini-extra programbench-with-advisor \
     --filter '^owner__project\.commit$'
 ```
 
-The selected source instance must contain `<instance_id>.traj.json` and `submission.tar.gz`;
-an existing `<instance_id>.eval.json` is reused, otherwise the saved submission is evaluated.
-The source artifacts are copied without modification and snapshotted as `attempts/001`.
-Only a failing evaluation with actionable hints starts a clean ProgramBench environment and
-resumes the model, producing attempts `002` through `004`.
+The selected source instance must contain `<instance_id>.traj.json`, `submission.tar.gz`, and
+`workspace.tar.gz`; an existing `<instance_id>.eval.json` is reused, otherwise the saved
+submission is evaluated. Results generated before workspace snapshots were introduced are not
+resumable and must be regenerated. The source artifacts are copied without modification and
+snapshotted as `attempts/001`. Only a failing evaluation with actionable hints starts a clean
+ProgramBench environment and resumes the model, producing attempts `002` through `004`.
 
-The restored workspace combines the submitted archive with the clean image's pristine
-`/workspace/executable`, because ProgramBench intentionally excludes that root reference
-executable from `submission.tar.gz`. Before rebuilding, the resumed agent is told to preserve a
-copy of `./executable` if it needs further reference comparisons.
+`workspace.tar.gz` replaces the clean image's `/workspace` before the model resumes. It preserves
+the filesystem state the agent left behind, including the root `./executable` whether it is the
+reference executable, a rebuilt candidate, a symlink, or absent. The snapshot covers
+tar-preservable filesystem state, not running processes or other container state.
 
 !!! tip "Output layout"
 
-    Each instance writes two files under ``<output>/<instance_id>/``:
+    Each instance writes three files under ``<output>/<instance_id>/``:
 
-    - ``submission.tar.gz`` - the agent's workspace, excluding the root reference executable
+    - ``submission.tar.gz`` - the evaluator input, excluding the root ``./executable``
+    - ``workspace.tar.gz`` - the complete workspace used only to resume the advisor
     - ``<instance_id>.traj.json`` - every message and the exact truncated tool observations shown
       to the model; full pre-truncation tool output is intentionally not retained
 
-    The directory can be passed directly to ``programbench eval``:
+    The directory can be passed directly to ``programbench eval``; evaluation continues to use
+    ``submission.tar.gz``:
 
     ```bash
     programbench eval <output>/

@@ -58,8 +58,7 @@ def get_programbench_agent_class(agent_class: type) -> type:
     return type(f"ProgramBench{agent_class.__name__}", (ProgramBenchAgent, agent_class), {"__module__": __name__})
 
 
-def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
-    """Tar+gzip the workspace from a Docker container or Singularity sandbox."""
+def _copy_workspace_archive(env, dest: Path, *, src: str, exclude_executable: bool) -> None:
     container_id = getattr(env, "container_id", None)
     executable = getattr(getattr(env, "config", None), "executable", None)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -68,10 +67,11 @@ def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
     temp_dest = Path(temp_name)
     try:
         if container_id and executable:
-            container_tar = "/tmp/_submission.tar.gz"
-            result = env.execute({"command": f"tar --exclude='./executable' -czf {container_tar} -C {src} ."})
+            container_tar = f"/tmp/_{dest.name}"
+            exclude = "--exclude='./executable' " if exclude_executable else ""
+            result = env.execute({"command": f"tar {exclude}-czf {container_tar} -C {src} ."})
             if result["returncode"] != 0:
-                raise RuntimeError(f"Failed to archive submission: {result['output']}")
+                raise RuntimeError(f"Failed to archive workspace: {result['output']}")
             subprocess.run(
                 [executable, "cp", f"{container_id}:{container_tar}", str(temp_dest)],
                 check=True,
@@ -83,7 +83,7 @@ def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
             subprocess.run(
                 [
                     "tar",
-                    "--exclude=./executable",
+                    *(["--exclude=./executable"] if exclude_executable else []),
                     "-czf",
                     str(temp_dest),
                     "-C",
@@ -95,31 +95,50 @@ def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
                 text=True,
             )
         else:
-            raise RuntimeError("copy_submission requires a Docker container_id or Singularity sandbox_dir")
+            raise RuntimeError("Workspace export requires a Docker container_id or Singularity sandbox_dir")
         temp_dest.replace(dest)
     finally:
         temp_dest.unlink(missing_ok=True)
 
 
-def validate_submission_archive(source: Path) -> None:
-    """Reject archives that can escape the workspace or replace its reference executable."""
+def copy_submission(env, dest: Path, *, src: str = "/workspace") -> None:
+    """Archive the evaluator input without the root executable."""
+    _copy_workspace_archive(env, dest, src=src, exclude_executable=True)
+
+
+def copy_workspace(env, dest: Path, *, src: str = "/workspace") -> None:
+    """Archive the complete workspace for an exact advisor resume."""
+    _copy_workspace_archive(env, dest, src=src, exclude_executable=False)
+
+
+def _validate_workspace_archive(source: Path, *, exclude_executable: bool) -> None:
     with tarfile.open(source, "r:gz") as archive:
         for member in archive.getmembers():
             path = PurePosixPath(member.name)
             if path.is_absolute() or ".." in path.parts:
-                raise ValueError(f"Unsafe submission archive path: {member.name}")
+                raise ValueError(f"Unsafe workspace archive path: {member.name}")
             parts = tuple(part for part in path.parts if part != ".")
-            if parts and parts[0] == "executable":
+            if exclude_executable and parts and parts[0] == "executable":
                 raise ValueError("Submission archive must not contain the root executable")
 
 
-def restore_submission(env, source: Path, *, dest: str = "/workspace") -> None:
-    """Restore a submitted workspace while preserving the clean image's reference executable."""
-    validate_submission_archive(source)
+def validate_submission_archive(source: Path) -> None:
+    """Reject unsafe submissions and submissions containing the root executable."""
+    _validate_workspace_archive(source, exclude_executable=True)
+
+
+def validate_workspace_archive(source: Path) -> None:
+    """Reject workspace archives that can escape the restored workspace."""
+    _validate_workspace_archive(source, exclude_executable=False)
+
+
+def restore_workspace(env, source: Path, *, dest: str = "/workspace") -> None:
+    """Replace the clean workspace with a complete saved workspace."""
+    validate_workspace_archive(source)
     container_id = getattr(env, "container_id", None)
     executable = getattr(getattr(env, "config", None), "executable", None)
     if container_id and executable:
-        container_archive = "/tmp/_resume_submission.tar.gz"
+        container_archive = "/tmp/_resume_workspace.tar.gz"
         container_workspace = "/tmp/_resume_workspace"
         subprocess.run(
             [executable, "cp", str(source.resolve()), f"{container_id}:{container_archive}"],
@@ -130,21 +149,20 @@ def restore_submission(env, source: Path, *, dest: str = "/workspace") -> None:
         result = env.execute(
             {
                 "command": (
-                    f"test -e {dest}/executable && "
                     f"rm -rf {container_workspace} && mkdir {container_workspace} && "
                     f"tar -xzf {container_archive} -C {container_workspace} && "
-                    f"find {dest} -mindepth 1 -maxdepth 1 ! -name executable -exec rm -rf -- {{}} + && "
+                    f"mkdir -p {dest} && "
+                    f"find {dest} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} + && "
                     f"cp -a {container_workspace}/. {dest}/ && "
                     f"rm -rf {container_workspace} {container_archive}"
                 )
             }
         )
         if result["returncode"] != 0:
-            raise RuntimeError(f"Failed to restore submission: {result['output']}")
+            raise RuntimeError(f"Failed to restore workspace: {result['output']}")
     elif sandbox_dir := getattr(env, "sandbox_dir", None):
         workspace = Path(sandbox_dir) / dest.lstrip("/")
-        if not (workspace / "executable").exists():
-            raise RuntimeError(f"Clean ProgramBench workspace has no reference executable at {dest}/executable")
+        workspace.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".resume-workspace.", dir=sandbox_dir) as temporary:
             restored = Path(temporary)
             subprocess.run(
@@ -154,12 +172,10 @@ def restore_submission(env, source: Path, *, dest: str = "/workspace") -> None:
                 text=True,
             )
             for path in workspace.iterdir():
-                if path.name == "executable":
-                    continue
                 shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
             shutil.copytree(restored, workspace, dirs_exist_ok=True, symlinks=True)
     else:
-        raise RuntimeError("restore_submission requires a Docker container_id or Singularity sandbox_dir")
+        raise RuntimeError("Workspace restore requires a Docker container_id or Singularity sandbox_dir")
 
 
 def image_for_environment(instance: dict, environment_config: dict) -> str:
@@ -170,19 +186,23 @@ def image_for_environment(instance: dict, environment_config: dict) -> str:
     return image
 
 
-def validate_generation_artifacts(trajectory_path: Path, submission_path: Path) -> None:
+def validate_generation_artifacts(trajectory_path: Path, submission_path: Path, workspace_path: Path) -> None:
     """Raise when generation failed at the harness or archive-export layer."""
-    if not trajectory_path.is_file() or not submission_path.is_file():
-        raise RuntimeError("Generation did not produce both trajectory and submission files")
+    if not trajectory_path.is_file() or not submission_path.is_file() or not workspace_path.is_file():
+        raise RuntimeError("Generation did not produce trajectory, submission, and workspace files")
     trajectory = json.loads(trajectory_path.read_text())
     info = trajectory.get("info", {})
-    errors = {key: info[key] for key in ("traceback", "exception_str", "submission_copy_error") if info.get(key)}
+    errors = {
+        key: info[key]
+        for key in ("traceback", "exception_str", "submission_copy_error", "workspace_copy_error")
+        if info.get(key)
+    }
     if errors:
         raise RuntimeError(f"Generation harness failed: {errors}")
     if not info.get("exit_status"):
         raise RuntimeError("Generation trajectory has no exit_status")
-    with tarfile.open(submission_path, "r:gz") as archive:
-        archive.getmembers()
+    validate_submission_archive(submission_path)
+    validate_workspace_archive(workspace_path)
 
 
 def process_instance(
@@ -194,7 +214,8 @@ def process_instance(
     """Process a single ProgramBench instance."""
     iid = instance["instance_id"]
     instance_dir = output_dir / iid
-    (instance_dir / f"{iid}.traj.json").unlink(missing_ok=True)
+    for filename in (f"{iid}.traj.json", "submission.tar.gz", "workspace.tar.gz"):
+        (instance_dir / filename).unlink(missing_ok=True)
 
     progress_manager.on_instance_start(iid)
     progress_manager.update_instance_status(iid, "Starting environment")
@@ -238,6 +259,11 @@ def process_instance(
             except Exception as e:
                 logger.error(f"Failed to copy submission for {iid}: {e}", exc_info=True)
                 extra_info["submission_copy_error"] = str(e)
+            try:
+                copy_workspace(agent.env, instance_dir / "workspace.tar.gz")
+            except Exception as e:
+                logger.error(f"Failed to copy workspace for {iid}: {e}", exc_info=True)
+                extra_info["workspace_copy_error"] = str(e)
             traj_path = instance_dir / f"{iid}.traj.json"
             agent.save(traj_path, {"info": {"exit_status": exit_status, **extra_info}, "instance_id": iid})
             logger.info(f"Saved trajectory to '{traj_path}'")
@@ -272,7 +298,18 @@ def main(
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
 
     if not redo_existing:
-        existing = {i["instance_id"] for i in instances if (output_path / i["instance_id"] / "submission.tar.gz").exists()}
+        existing = set()
+        for instance in instances:
+            instance_dir = output_path / instance["instance_id"]
+            try:
+                validate_generation_artifacts(
+                    instance_dir / f"{instance['instance_id']}.traj.json",
+                    instance_dir / "submission.tar.gz",
+                    instance_dir / "workspace.tar.gz",
+                )
+            except Exception:
+                continue
+            existing.add(instance["instance_id"])
         if existing:
             logger.info(f"Skipping {len(existing)} existing instances")
             instances = [i for i in instances if i["instance_id"] not in existing]

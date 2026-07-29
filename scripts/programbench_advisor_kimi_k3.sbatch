@@ -113,14 +113,17 @@ pixi run --as-is mini-extra programbench-with-advisor \
 INSTANCE_DIR="${RUN_DIR}/${INSTANCE_ID}"
 TRAJECTORY="${INSTANCE_DIR}/${INSTANCE_ID}.traj.json"
 SUBMISSION="${INSTANCE_DIR}/submission.tar.gz"
+WORKSPACE="${INSTANCE_DIR}/workspace.tar.gz"
 EVALUATION="${INSTANCE_DIR}/${INSTANCE_ID}.eval.json"
 ATTEMPT_DIR="${INSTANCE_DIR}/attempts/001"
 ARTIFACTS=(
     "${TRAJECTORY}"
     "${SUBMISSION}"
+    "${WORKSPACE}"
     "${EVALUATION}"
     "${ATTEMPT_DIR}/${INSTANCE_ID}.traj.json"
     "${ATTEMPT_DIR}/submission.tar.gz"
+    "${ATTEMPT_DIR}/workspace.tar.gz"
     "${ATTEMPT_DIR}/${INSTANCE_ID}.eval.json"
 )
 for artifact in "${ARTIFACTS[@]}"; do
@@ -130,7 +133,7 @@ for artifact in "${ARTIFACTS[@]}"; do
     fi
 done
 pixi run --as-is python -c \
-    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
-    "${TRAJECTORY}" "${SUBMISSION}"
+    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))' \
+    "${TRAJECTORY}" "${SUBMISSION}" "${WORKSPACE}"
 
 echo "Completed advisor run for ${INSTANCE_ID}: ${EVALUATION}"

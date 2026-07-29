@@ -68,14 +68,15 @@ pixi run --as-is mini-extra programbench \
     --output "${RUN_DIR}"
 
 SUBMISSION="${RUN_DIR}/${INSTANCE_ID}/submission.tar.gz"
+WORKSPACE="${RUN_DIR}/${INSTANCE_ID}/workspace.tar.gz"
 TRAJECTORY="${RUN_DIR}/${INSTANCE_ID}/${INSTANCE_ID}.traj.json"
-if [[ ! -s "${TRAJECTORY}" || ! -s "${SUBMISSION}" ]]; then
-    echo "Generation did not produce both ${TRAJECTORY} and ${SUBMISSION}" >&2
+if [[ ! -s "${TRAJECTORY}" || ! -s "${SUBMISSION}" || ! -s "${WORKSPACE}" ]]; then
+    echo "Generation did not produce ${TRAJECTORY}, ${SUBMISSION}, and ${WORKSPACE}" >&2
     exit 1
 fi
 pixi run --as-is python -c \
-    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]))' \
-    "${TRAJECTORY}" "${SUBMISSION}"
+    'import sys; from pathlib import Path; from minisweagent.run.benchmarks.programbench import validate_generation_artifacts; validate_generation_artifacts(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))' \
+    "${TRAJECTORY}" "${SUBMISSION}" "${WORKSPACE}"
 
 echo "Evaluating ${INSTANCE_ID} with Apptainer"
 pixi run --as-is programbench eval "${RUN_DIR}" \
