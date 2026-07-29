@@ -29,6 +29,41 @@ if (( TASK_INDEX < 0 || TASK_INDEX > 200 )); then
     exit 2
 fi
 
+export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"
+export HOSTED_VLLM_API_KEY="$(
+    pixi run --as-is python - "${ADVISOR_ROOT}/.env" <<'PY'
+import sys
+
+from dotenv import dotenv_values
+
+api_key = dotenv_values(sys.argv[1]).get("COMET_API_KEY")
+if not api_key:
+    raise SystemExit(f"COMET_API_KEY is missing from {sys.argv[1]}")
+print(api_key)
+PY
+)"
+GLM_MODEL="$(
+    pixi run --as-is python - <<'PY'
+import json
+import os
+from urllib.request import ProxyHandler, Request, build_opener
+
+request = Request(
+    f"{os.environ['HOSTED_VLLM_API_BASE']}/models",
+    headers={"Authorization": f"Bearer {os.environ['HOSTED_VLLM_API_KEY']}"},
+)
+with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
+    payload = json.load(response)
+models = payload.get("data") if isinstance(payload, dict) else None
+if not isinstance(models, list):
+    raise SystemExit("GLM gateway returned an invalid model list")
+matches = [model["id"] for model in models if isinstance(model, dict) and model.get("id") == "glm-5.2"]
+if len(matches) != 1:
+    raise SystemExit("GLM gateway must expose exactly one glm-5.2 model ID")
+print(f"hosted_vllm/{matches[0]}")
+PY
+)"
+
 RUN_DIR="${PROGRAMBENCH_RUN_DIR:-${ADVISOR_ROOT}/programbench_results_glm52}"
 JOB_TMP_ROOT="${SLURM_TMPDIR:-/tmp/programbench-${USER}-${SLURM_JOB_ID}}"
 mkdir -p "${RUN_DIR}" "${JOB_TMP_ROOT}" "${ADVISOR_ROOT}/.apptainer/cache"
@@ -62,6 +97,9 @@ echo "Generating ${INSTANCE_ID} (ProgramBench slice ${SLICE})"
 pixi run --as-is mini-extra programbench \
     -c src/minisweagent/config/benchmarks/programbench.yaml \
     -c src/minisweagent/config/benchmarks/programbench_glm52.yaml \
+    -c "model.model_kwargs.api_base=${HOSTED_VLLM_API_BASE}" \
+    -c model.tokenizer_name=zai-org/glm-5.2-fp8 \
+    --model "${GLM_MODEL}" \
     --environment-class singularity \
     --slice "${SLICE}" \
     --workers 1 \
