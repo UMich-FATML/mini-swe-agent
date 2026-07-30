@@ -329,7 +329,7 @@ def test_programbench_glm52_config_uses_default_agent_prompt():
 @pytest.mark.parametrize(
     ("script_name", "array"),
     [
-        ("programbench_glm52.sbatch", "0-200%4"),
+        ("programbench_glm52.sbatch", "0-199%100"),
         (
             "programbench_advisor_glm52.sbatch",
             "0,20,33,50,74,81,89,109,136,138,160,161,164,166,188,189,195",
@@ -341,11 +341,16 @@ def test_glm52_launchers_use_comet_gateway_and_local_credential(script_name, arr
 
     assert f"#SBATCH --array={array}" in script
     assert "#SBATCH --partition=main" in script
-    assert 'export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"' in script
+    assert 'GATEWAY_FILE="/mnt/weka/shrd/public/teams/k2m/comet/gateway.json"' in script
+    assert 'pixi run --as-is python - "${GATEWAY_FILE}"' in script
+    assert 'gateway.get("base_url", "").rstrip("/")' in script
+    assert 'print(f"{base_url}/v1")' in script
+    assert "export HOSTED_VLLM_API_BASE" in script
+    assert "fs-mbz-gpu-934:8081" not in script
     assert 'dotenv_values(sys.argv[1]).get("COMET_API_KEY")' in script
     assert "f\"{os.environ['HOSTED_VLLM_API_BASE']}/models\"" in script
-    assert 'model.get("id") == "glm-5.2"' in script
-    assert "GLM gateway must expose exactly one glm-5.2 model ID" in script
+    assert 'model.get("id") == "glm-5.2-512k-2n"' in script
+    assert "GLM gateway must expose exactly one glm-5.2-512k-2n model ID" in script
     assert '-c "model.model_kwargs.api_base=${HOSTED_VLLM_API_BASE}"' in script
     assert "-c model.tokenizer_name=zai-org/glm-5.2-fp8" in script
     assert '--model "${GLM_MODEL}"' in script
@@ -370,7 +375,7 @@ def test_programbench_kimi_k3_config_uses_native_tokenizer_protocol():
 @pytest.mark.parametrize(
     ("script_name", "array"),
     [
-        ("programbench_kimi_k3.sbatch", "0-200%4"),
+        ("programbench_kimi_k3.sbatch", "0-199%100"),
         (
             "programbench_advisor_kimi_k3.sbatch",
             "0,20,33,50,74,81,89,109,136,138,160,161,164,166,188,189,195",
@@ -382,8 +387,12 @@ def test_kimi_k3_launchers_use_comet_gateway_and_local_credential(script_name, a
 
     assert f"#SBATCH --array={array}" in script
     assert "#SBATCH --partition=main" in script
-    assert 'export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"' in script
-    assert "COMET_GATEWAY_FILE" not in script
+    assert 'GATEWAY_FILE="/mnt/weka/shrd/public/teams/k2m/comet/gateway.json"' in script
+    assert 'pixi run --as-is python - "${GATEWAY_FILE}"' in script
+    assert 'gateway.get("base_url", "").rstrip("/")' in script
+    assert 'print(f"{base_url}/v1")' in script
+    assert "export HOSTED_VLLM_API_BASE" in script
+    assert "fs-mbz-gpu-934:8081" not in script
     assert 'dotenv_values(sys.argv[1]).get("COMET_API_KEY")' in script
     assert "f\"{os.environ['HOSTED_VLLM_API_BASE']}/models\"" in script
     assert 'model.get("id") == "kimi-k3"' in script

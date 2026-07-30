@@ -3,7 +3,7 @@
 #SBATCH --partition=main
 #SBATCH --account=k2m
 #SBATCH --qos=k2m
-#SBATCH --array=0-200%4
+#SBATCH --array=0-199%100
 #SBATCH --cpus-per-task=10
 #SBATCH --mem=16G
 #SBATCH --time=48:00:00
@@ -24,12 +24,34 @@ fi
 cd "${ADVISOR_ROOT}"
 
 TASK_INDEX="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID is required}"
-if (( TASK_INDEX < 0 || TASK_INDEX > 200 )); then
-    echo "ProgramBench task index must be between 0 and 200, got ${TASK_INDEX}" >&2
+if (( TASK_INDEX < 0 || TASK_INDEX > 199 )); then
+    echo "ProgramBench task index must be between 0 and 199, got ${TASK_INDEX}" >&2
     exit 2
 fi
 
-export HOSTED_VLLM_API_BASE="http://fs-mbz-gpu-934:8081/v1"
+GATEWAY_FILE="/mnt/weka/shrd/public/teams/k2m/comet/gateway.json"
+HOSTED_VLLM_API_BASE="$(
+    pixi run --as-is python - "${GATEWAY_FILE}" <<'PY'
+import json
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+gateway_file = Path(sys.argv[1])
+if not gateway_file.is_file():
+    raise SystemExit(f"Comet gateway file is missing: {gateway_file}")
+try:
+    gateway = json.loads(gateway_file.read_text())
+except json.JSONDecodeError as error:
+    raise SystemExit(f"Invalid JSON in {gateway_file}: {error}") from error
+base_url = gateway.get("base_url", "").rstrip("/") if isinstance(gateway, dict) else ""
+parsed = urlparse(base_url)
+if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    raise SystemExit(f"Invalid base_url in {gateway_file}")
+print(f"{base_url}/v1")
+PY
+)"
+export HOSTED_VLLM_API_BASE
 export HOSTED_VLLM_API_KEY="$(
     pixi run --as-is python - "${ADVISOR_ROOT}/.env" <<'PY'
 import sys
